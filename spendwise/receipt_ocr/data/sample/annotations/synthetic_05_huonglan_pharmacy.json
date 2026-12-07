@@ -1,0 +1,47 @@
+{
+  "image": "synthetic_05_huonglan_pharmacy.png",
+  "merchant_group": "huonglan_pharmacy",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "NHÀ THUỐC HƯƠNG LAN",
+    "ĐC: 88 Nguyễn Huệ, Q.1, TP.HCM",
+    "PHIẾU BÁN HÀNG",
+    "Ngày 01 tháng 10 năm 2026  21:14",
+    "Paracetamol 500mg",
+    "2 x 12.000  24.000",
+    "Băng cá nhân",
+    "2 x 15.000  30.000",
+    "Tổng tiền hàng  54.000",
+    "Chiết khấu  3.000",
+    "Thanh toán  51.000",
+    "Hình thức: Thẻ Visa",
+    "Chúc mau khỏe!",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "NHÀ THUỐC HƯƠNG LAN",
+    "receipt_date": "2026-10-01",
+    "receipt_time": "21:14",
+    "receipt_number": null,
+    "items": [
+      {
+        "item_name": "Paracetamol 500mg",
+        "quantity": 2,
+        "unit_price": 12000,
+        "item_total": 24000
+      },
+      {
+        "item_name": "Băng cá nhân",
+        "quantity": 2,
+        "unit_price": 15000,
+        "item_total": 30000
+      }
+    ],
+    "subtotal": 54000,
+    "discount": 3000,
+    "tax": null,
+    "total_amount": 51000,
+    "payment_method": "Card"
+  }
+}

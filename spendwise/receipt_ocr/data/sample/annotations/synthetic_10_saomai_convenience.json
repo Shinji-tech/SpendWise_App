@@ -1,0 +1,42 @@
+{
+  "image": "synthetic_10_saomai_convenience.png",
+  "merchant_group": "saomai_convenience",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "CỬA HÀNG TIỆN LỢI SAO MAI",
+    "Hotline: 1900 1234",
+    "09/10/2026 09:53",
+    "Snack khoai tây  12.000đ",
+    "Nước tăng lực  12.000đ",
+    "Tổng cộng:  24.000đ",
+    "Tiền mặt",
+    "Xin cảm ơn!",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "CỬA HÀNG TIỆN LỢI SAO MAI",
+    "receipt_date": "2026-10-09",
+    "receipt_time": "09:53",
+    "receipt_number": null,
+    "items": [
+      {
+        "item_name": "Snack khoai tây",
+        "quantity": null,
+        "unit_price": null,
+        "item_total": 12000
+      },
+      {
+        "item_name": "Nước tăng lực",
+        "quantity": null,
+        "unit_price": null,
+        "item_total": 12000
+      }
+    ],
+    "subtotal": null,
+    "discount": null,
+    "tax": null,
+    "total_amount": 24000,
+    "payment_method": "Cash"
+  }
+}

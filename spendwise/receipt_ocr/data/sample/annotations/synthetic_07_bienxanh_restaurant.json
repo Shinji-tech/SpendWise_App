@@ -1,0 +1,52 @@
+{
+  "image": "synthetic_07_bienxanh_restaurant.png",
+  "merchant_group": "bienxanh_restaurant",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "NHÀ HÀNG BIỂN XANH",
+    "12 Võ Văn Tần, Q.3, TP.HCM",
+    "Bill No: B001259",
+    "Ngày: 17-09-2026 19:30",
+    "Tên món  SL  Đơn giá  Thành tiền",
+    "Tôm nướng muối ớt  2  220.000  440.000",
+    "Cua rang me  1  285.000  285.000",
+    "Nước ngọt lon  2  20.000  40.000",
+    "Tạm tính  765.000",
+    "Khuyến mãi 10%  76.000",
+    "Tổng cộng  689.000",
+    "Thanh toán: Ví MoMo",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "NHÀ HÀNG BIỂN XANH",
+    "receipt_date": "2026-09-17",
+    "receipt_time": "19:30",
+    "receipt_number": "B001259",
+    "items": [
+      {
+        "item_name": "Tôm nướng muối ớt",
+        "quantity": 2,
+        "unit_price": 220000,
+        "item_total": 440000
+      },
+      {
+        "item_name": "Cua rang me",
+        "quantity": 1,
+        "unit_price": 285000,
+        "item_total": 285000
+      },
+      {
+        "item_name": "Nước ngọt lon",
+        "quantity": 2,
+        "unit_price": 20000,
+        "item_total": 40000
+      }
+    ],
+    "subtotal": 765000,
+    "discount": 76000,
+    "tax": null,
+    "total_amount": 689000,
+    "payment_method": "E-wallet"
+  }
+}

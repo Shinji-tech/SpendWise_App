@@ -1,0 +1,30 @@
+# Vietnamese receipt OCR - dependencies
+# Python 3.10+ (developed and tested on 3.13.18).
+#
+# Versions this project was actually run with are in the comments.  The bounds below keep
+# PaddleOCR on the 3.x API: the 2.x API (.ocr(img, cls=True), use_angle_cls, show_log) is
+# NOT compatible with this code.
+
+paddleocr>=3.0,<4          # tested: 3.7.0   (default Vietnamese pipeline: PP-OCRv6 medium det + rec)
+paddlepaddle>=3.0,<4       # tested: 3.3.1   (CPU build; use the GPU wheel from paddlepaddle.org.cn if you have CUDA)
+
+# PaddleX (installed by paddleocr) pins this exact OpenCV build; using another one causes pip conflicts.
+opencv-contrib-python==4.10.0.84
+
+numpy>=2.0                 # tested: 2.3.5
+pandas>=2.2                # tested: 3.1.1
+pillow>=10.0               # tested: 13.0.0
+matplotlib>=3.8            # tested: 3.11.2
+PyYAML>=6.0                # tested: 6.0.2  (reads the recognition model's character dictionary)
+pytest>=8.0                # tested: 9.2.0
+
+# --- Optional: Vietnamese recogniser (needed because PaddleOCR's own recognisers lack ~90 Vietnamese letters) ---
+# VietOCR pins very old dependencies, so install it WITHOUT them, then add what it really needs:
+#   pip install --no-deps vietocr==0.3.13
+#   pip install einops gdown requests tqdm pyyaml torch torchvision
+
+# --- API + test page (api/) ---
+fastapi>=0.115             # tested: 0.165.2
+uvicorn>=0.30              # tested: 0.54.0
+python-multipart>=0.0.9    # file uploads; tested: 0.0.32
+httpx>=0.27                # only for tests/test_api.py; tested: 0.29.0

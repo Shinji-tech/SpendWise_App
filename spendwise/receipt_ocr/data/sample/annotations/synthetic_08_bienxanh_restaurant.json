@@ -1,0 +1,59 @@
+{
+  "image": "synthetic_08_bienxanh_restaurant.png",
+  "merchant_group": "bienxanh_restaurant",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "NHÀ HÀNG BIỂN XANH",
+    "12 Võ Văn Tần, Q.3, TP.HCM",
+    "Bill No: B001296",
+    "Ngày: 16-10-2026 15:22",
+    "Tên món  SL  Đơn giá  Thành tiền",
+    "Rau muống xào tỏi  2  60.000  120.000",
+    "Cơm chiên hải sản  2  95.000  190.000",
+    "Cua rang me  2  285.000  570.000",
+    "Canh chua cá lóc  1  120.000  120.000",
+    "Tạm tính  1.000.000",
+    "Khuyến mãi 10%  100.000",
+    "Tổng cộng  900.000",
+    "Thanh toán: Ví MoMo",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "NHÀ HÀNG BIỂN XANH",
+    "receipt_date": "2026-10-16",
+    "receipt_time": "15:22",
+    "receipt_number": "B001296",
+    "items": [
+      {
+        "item_name": "Rau muống xào tỏi",
+        "quantity": 2,
+        "unit_price": 60000,
+        "item_total": 120000
+      },
+      {
+        "item_name": "Cơm chiên hải sản",
+        "quantity": 2,
+        "unit_price": 95000,
+        "item_total": 190000
+      },
+      {
+        "item_name": "Cua rang me",
+        "quantity": 2,
+        "unit_price": 285000,
+        "item_total": 570000
+      },
+      {
+        "item_name": "Canh chua cá lóc",
+        "quantity": 1,
+        "unit_price": 120000,
+        "item_total": 120000
+      }
+    ],
+    "subtotal": 1000000,
+    "discount": 100000,
+    "tax": null,
+    "total_amount": 900000,
+    "payment_method": "E-wallet"
+  }
+}

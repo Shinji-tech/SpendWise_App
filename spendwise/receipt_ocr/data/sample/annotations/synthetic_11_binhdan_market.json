@@ -1,0 +1,51 @@
+{
+  "image": "synthetic_11_binhdan_market.png",
+  "merchant_group": "binhdan_market",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "SIÊU THỊ BÌNH DÂN",
+    "Địa chỉ: 5 Hai Bà Trưng, Hà Nội",
+    "Số: 0001407",
+    "Ngày in: 20.10.2026  18:01",
+    "Sữa tươi không đường  3 x 15.000  45.000",
+    "Bánh mì sandwich  2 x 22.500  45.000",
+    "Mì gói hảo hảo  2 x 4.500  9.000",
+    "TỔNG CỘNG  99.000",
+    "Tiền khách đưa  100.000",
+    "Tiền thối  1.000",
+    "Cảm ơn quý khách",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "SIÊU THỊ BÌNH DÂN",
+    "receipt_date": "2026-10-20",
+    "receipt_time": "18:01",
+    "receipt_number": "0001407",
+    "items": [
+      {
+        "item_name": "Sữa tươi không đường",
+        "quantity": 3,
+        "unit_price": 15000,
+        "item_total": 45000
+      },
+      {
+        "item_name": "Bánh mì sandwich",
+        "quantity": 2,
+        "unit_price": 22500,
+        "item_total": 45000
+      },
+      {
+        "item_name": "Mì gói hảo hảo",
+        "quantity": 2,
+        "unit_price": 4500,
+        "item_total": 9000
+      }
+    ],
+    "subtotal": null,
+    "discount": null,
+    "tax": null,
+    "total_amount": 99000,
+    "payment_method": null
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "image": "synthetic_06_huonglan_pharmacy.png",
+  "merchant_group": "huonglan_pharmacy",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "NHÀ THUỐC HƯƠNG LAN",
+    "ĐC: 88 Nguyễn Huệ, Q.1, TP.HCM",
+    "PHIẾU BÁN HÀNG",
+    "Ngày 13 tháng 09 năm 2026  19:37",
+    "Khẩu trang y tế (hộp)",
+    "2 x 40.000  80.000",
+    "Siro ho thảo dược",
+    "3 x 65.000  195.000",
+    "Băng cá nhân",
+    "2 x 15.000  30.000",
+    "Tổng tiền hàng  305.000",
+    "Chiết khấu  3.000",
+    "Thanh toán  302.000",
+    "Hình thức: Thẻ Visa",
+    "Chúc mau khỏe!",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "NHÀ THUỐC HƯƠNG LAN",
+    "receipt_date": "2026-09-13",
+    "receipt_time": "19:37",
+    "receipt_number": null,
+    "items": [
+      {
+        "item_name": "Khẩu trang y tế (hộp)",
+        "quantity": 2,
+        "unit_price": 40000,
+        "item_total": 80000
+      },
+      {
+        "item_name": "Siro ho thảo dược",
+        "quantity": 3,
+        "unit_price": 65000,
+        "item_total": 195000
+      },
+      {
+        "item_name": "Băng cá nhân",
+        "quantity": 2,
+        "unit_price": 15000,
+        "item_total": 30000
+      }
+    ],
+    "subtotal": 305000,
+    "discount": 3000,
+    "tax": null,
+    "total_amount": 302000,
+    "payment_method": "Card"
+  }
+}

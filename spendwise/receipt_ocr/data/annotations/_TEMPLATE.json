@@ -1,0 +1,24 @@
+{
+  "_comment": "Copy to <image_stem>.json for every real receipt photo placed in data/receipts/. Delete this _comment. Every value must be VERIFIED BY HAND against the paper receipt.",
+  "image": "winmart_001.jpg",
+  "merchant_group": "winmart",
+  "source": "photographed by <who>, <when>, <where> (provenance, optional)",
+  "ground_truth_text": [
+    "one string per printed line, exactly as printed, WITH Vietnamese diacritics",
+    "Tổng cộng 30.000"
+  ],
+  "labels": {
+    "merchant_name": "WinMart",
+    "receipt_date": "2026-11-20",
+    "receipt_time": "14:30",
+    "receipt_number": null,
+    "items": [
+      {"item_name": "Sữa tươi không đường", "quantity": 2, "unit_price": 15000, "item_total": 30000}
+    ],
+    "subtotal": 30000,
+    "discount": 0,
+    "tax": null,
+    "total_amount": 30000,
+    "payment_method": "Cash"
+  }
+}

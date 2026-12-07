@@ -1,0 +1,43 @@
+{
+  "image": "synthetic_03_nhamnh_coffee.png",
+  "merchant_group": "nhamnh_coffee",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "CÀ PHÊ NHÀ MÌNH",
+    "123 Trần Hưng Đạo, Q.5, TP.HCM",
+    "Ngày 23/09/2026   Giờ: 14:11",
+    "Bàn 05  Thu ngân: Lan",
+    "2  Trà đào cam sả  90.000",
+    "1  Trà sữa trân châu  42.000",
+    "TỔNG CỘNG  132.000",
+    "Thanh toán: Chuyển khoản",
+    "Hẹn gặp lại!",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "CÀ PHÊ NHÀ MÌNH",
+    "receipt_date": "2026-09-23",
+    "receipt_time": "14:11",
+    "receipt_number": null,
+    "items": [
+      {
+        "item_name": "Trà đào cam sả",
+        "quantity": 2,
+        "unit_price": null,
+        "item_total": 90000
+      },
+      {
+        "item_name": "Trà sữa trân châu",
+        "quantity": 1,
+        "unit_price": null,
+        "item_total": 42000
+      }
+    ],
+    "subtotal": null,
+    "discount": null,
+    "tax": null,
+    "total_amount": 132000,
+    "payment_method": "Bank transfer"
+  }
+}

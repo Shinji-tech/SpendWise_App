@@ -1,0 +1,51 @@
+{
+  "image": "synthetic_12_binhdan_market.png",
+  "merchant_group": "binhdan_market",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "SIÊU THỊ BÌNH DÂN",
+    "Địa chỉ: 5 Hai Bà Trưng, Hà Nội",
+    "Số: 0001444",
+    "Ngày in: 26.09.2026  14:50",
+    "Sữa tươi không đường  2 x 15.000  30.000",
+    "Trứng gà (vỉ 10)  2 x 32.000  64.000",
+    "Gạo thơm ST25 5kg  2 x 125.000  250.000",
+    "TỔNG CỘNG  344.000",
+    "Tiền khách đưa  350.000",
+    "Tiền thối  6.000",
+    "Cảm ơn quý khách",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "SIÊU THỊ BÌNH DÂN",
+    "receipt_date": "2026-09-26",
+    "receipt_time": "14:50",
+    "receipt_number": "0001444",
+    "items": [
+      {
+        "item_name": "Sữa tươi không đường",
+        "quantity": 2,
+        "unit_price": 15000,
+        "item_total": 30000
+      },
+      {
+        "item_name": "Trứng gà (vỉ 10)",
+        "quantity": 2,
+        "unit_price": 32000,
+        "item_total": 64000
+      },
+      {
+        "item_name": "Gạo thơm ST25 5kg",
+        "quantity": 2,
+        "unit_price": 125000,
+        "item_total": 250000
+      }
+    ],
+    "subtotal": null,
+    "discount": null,
+    "tax": null,
+    "total_amount": 344000,
+    "payment_method": null
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "image": "synthetic_01_minhan_supermarket.png",
+  "merchant_group": "minhan_supermarket",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "SIÊU THỊ MINH AN",
+    "Địa chỉ: 25 Lê Lợi, Q.1, TP.HCM",
+    "ĐT: 0283.822.1234",
+    "HÓA ĐƠN BÁN LẺ",
+    "Số HĐ: 00001037",
+    "Ngày: 31/10/2026 15:11",
+    "STT Tên hàng  SL  Đơn giá  T.Tiền",
+    "1. Dầu ăn Tường An 1L  1  54.000  54.000",
+    "2. Bánh mì sandwich  1  22.500  22.500",
+    "3. Nước suối 500ml  1  5.000  5.000",
+    "4. Sữa tươi không đường  2  15.000  30.000",
+    "Cộng tiền hàng  111.500",
+    "Giảm giá  -5.000",
+    "VAT 8%  8.520",
+    "TỔNG THANH TOÁN  115.020",
+    "Tiền mặt  120.000",
+    "Tiền thừa  4.980",
+    "Cảm ơn quý khách",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "SIÊU THỊ MINH AN",
+    "receipt_date": "2026-10-31",
+    "receipt_time": "15:11",
+    "receipt_number": "00001037",
+    "items": [
+      {
+        "item_name": "Dầu ăn Tường An 1L",
+        "quantity": 1,
+        "unit_price": 54000,
+        "item_total": 54000
+      },
+      {
+        "item_name": "Bánh mì sandwich",
+        "quantity": 1,
+        "unit_price": 22500,
+        "item_total": 22500
+      },
+      {
+        "item_name": "Nước suối 500ml",
+        "quantity": 1,
+        "unit_price": 5000,
+        "item_total": 5000
+      },
+      {
+        "item_name": "Sữa tươi không đường",
+        "quantity": 2,
+        "unit_price": 15000,
+        "item_total": 30000
+      }
+    ],
+    "subtotal": 111500,
+    "discount": 5000,
+    "tax": 8520,
+    "total_amount": 115020,
+    "payment_method": "Cash"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "image": "synthetic_04_nhamnh_coffee.png",
+  "merchant_group": "nhamnh_coffee",
+  "source": "SYNTHETIC - rendered by scripts/make_synthetic_sample.py (fictional merchant, not a real receipt)",
+  "synthetic": true,
+  "ground_truth_text": [
+    "CÀ PHÊ NHÀ MÌNH",
+    "123 Trần Hưng Đạo, Q.5, TP.HCM",
+    "Ngày 29/10/2026   Giờ: 09:20",
+    "Bàn 05  Thu ngân: Lan",
+    "2  Cà phê đen  50.000",
+    "1  Bánh croissant  35.000",
+    "1  Bạc xỉu  32.000",
+    "TỔNG CỘNG  117.000",
+    "Thanh toán: Chuyển khoản",
+    "Hẹn gặp lại!",
+    "(Mẫu tổng hợp - không phải hóa đơn thật)"
+  ],
+  "labels": {
+    "merchant_name": "CÀ PHÊ NHÀ MÌNH",
+    "receipt_date": "2026-10-29",
+    "receipt_time": "09:20",
+    "receipt_number": null,
+    "items": [
+      {
+        "item_name": "Cà phê đen",
+        "quantity": 2,
+        "unit_price": null,
+        "item_total": 50000
+      },
+      {
+        "item_name": "Bánh croissant",
+        "quantity": 1,
+        "unit_price": null,
+        "item_total": 35000
+      },
+      {
+        "item_name": "Bạc xỉu",
+        "quantity": 1,
+        "unit_price": null,
+        "item_total": 32000
+      }
+    ],
+    "subtotal": null,
+    "discount": null,
+    "tax": null,
+    "total_amount": 117000,
+    "payment_method": "Bank transfer"
+  }
+}

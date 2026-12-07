@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Real receipts contain personal data (names, card digits, phone numbers): never commit them.
+data/receipts/*
+!data/receipts/.gitkeep
+data/annotations/*
+!data/annotations/.gitkeep
+!data/annotations/_TEMPLATE.json
+data/splits.csv
+results/predictions/*
+results/reports/*
+results/visualizations/*
+!results/*/.gitkeep
+
+# Photos + values users agreed to save through the API (personal data)
+data/corrections/*
+!data/corrections/.gitkeep
