@@ -13,14 +13,13 @@ import {
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ApiClientError } from "@/lib/api";
 import { formatBytes, formatDate, formatVnd, toISODate } from "@/lib/format";
-import type { ReceiptSuggestion } from "@/lib/ocr";
 import { useTransactions } from "@/lib/store";
 import { ChevronDownIcon, CloseIcon, FileIcon, PaperclipIcon, TrashIcon } from "../app-icons";
 import Alert from "../Alert";
 import { SpinnerIcon } from "../icons";
 
-/** Values read from a receipt photo, plus the photo itself (uploaded when the user saves). */
-export type Prefill = { suggestion: ReceiptSuggestion; file: File };
+/** A receipt photo or PDF to attach when the user enters the details by hand (uploaded when they save). */
+export type Prefill = { file: File };
 
 export type DrawerMode = { kind: "add"; prefill?: Prefill } | { kind: "edit"; id: string };
 
@@ -55,7 +54,6 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const editing = mode.kind === "edit";
   const draft = existing ? isDraft(existing) : false;
   const prefill = mode.kind === "add" ? mode.prefill : undefined;
-  const sg = prefill?.suggestion;
 
   const uid = useId();
   const panelRef = useRef<HTMLFormElement>(null);
@@ -63,15 +61,15 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const returnFocus = useRef<Element | null>(null);
 
   const [type, setType] = useState<"expense" | "income">(existing?.type ?? "expense");
-  const [digits, setDigits] = useState(existing ? String(existing.amount) : sg?.amount ? String(sg.amount) : "");
-  const [title, setTitle] = useState(existing?.title ?? sg?.title ?? "");
-  const [category, setCategory] = useState<TransactionCategory | "">(existing?.category ?? sg?.category ?? "");
-  const [account, setAccount] = useState<AccountId | "">(existing?.account ?? sg?.account ?? "");
-  const [date, setDate] = useState(existing?.date ?? sg?.date ?? toISODate(now));
-  const [note, setNote] = useState(existing?.note ?? sg?.note ?? "");
+  const [digits, setDigits] = useState(existing ? String(existing.amount) : "");
+  const [title, setTitle] = useState(existing?.title ?? "");
+  const [category, setCategory] = useState<TransactionCategory | "">(existing?.category ?? "");
+  const [account, setAccount] = useState<AccountId | "">(existing?.account ?? "");
+  const [date, setDate] = useState(existing?.date ?? toISODate(now));
+  const [note, setNote] = useState(existing?.note ?? "");
   // `receipt` is what the form shows; `newFile` is a freshly picked file that still has to be uploaded.
   const [receipt, setReceipt] = useState<Receipt | undefined>(
-    existing?.receipt ?? (prefill ? { name: prefill.file.name, size: prefill.file.size, kind: "image" } : undefined),
+    existing?.receipt ?? (prefill ? { name: prefill.file.name, size: prefill.file.size, kind: /pdf/i.test(prefill.file.type) ? "pdf" : "image" } : undefined),
   );
   const [newFile, setNewFile] = useState<File | null>(prefill?.file ?? null);
   const [errors, setErrors] = useState<Errors>({});
@@ -264,17 +262,8 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-6 pb-5 pt-1">
-          {sg && (
-            <Alert tone="info">
-              <p>Read from your receipt. The reader can make mistakes, so check every field before saving.</p>
-              {sg.flags.length > 0 && (
-                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-ink-500">
-                  {sg.flags.map((f) => (
-                    <li key={f}>{f}</li>
-                  ))}
-                </ul>
-              )}
-            </Alert>
+          {prefill && !existing && (
+            <Alert tone="info">Your file is attached. Fill in the details below and it will be saved with the transaction.</Alert>
           )}
 
           {draft && (

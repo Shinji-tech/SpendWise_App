@@ -1,9 +1,7 @@
 import { OCR_API_URL, OCR_TIMEOUT_MS } from "./config";
 import { ApiError } from "./http";
-import type { AccountId, TransactionCategory } from "@/lib/data";
-import type { ReceiptSuggestion } from "@/lib/ocr";
-
-export type { ReceiptSuggestion } from "@/lib/ocr";
+import type { AccountId, LineItem, ReceiptDetails, ReviewField, ReviewFlag, TransactionCategory } from "@/lib/data";
+import type { TransactionFields } from "./validation";
 
 const MAX_AMOUNT = 100_000_000_000;
 
@@ -62,10 +60,10 @@ export async function runOcr(bytes: Buffer, mime: string, filename: string): Pro
   return body;
 }
 
-/* ---------- turning the OCR answer into safe suggestions ---------- */
+/* ---------- turning the OCR answer into a draft transaction ---------- */
 
 const strip = (s: string) =>
-  s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase();
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
 
 // Order matters: first match wins. Only obvious merchants are guessed; anything else is left for the user.
 const CATEGORY_RULES: [TransactionCategory, RegExp][] = [
@@ -103,47 +101,129 @@ function cleanDate(value: unknown): string | null {
   return value;
 }
 
-function cleanAmount(value: unknown): number | null {
+function money(value: unknown): number | null {
   const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
-  if (!Number.isFinite(n) || n <= 0 || n > MAX_AMOUNT) return null;
+  if (!Number.isFinite(n) || n < 0 || n > MAX_AMOUNT) return null;
   return Math.round(n);
 }
 
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 
-export function toSuggestion(ocr: Json): ReceiptSuggestion {
+function fieldOf(name: string): ReviewField {
+  const n = name.toLowerCase();
+  if (n.includes("merchant")) return "merchant";
+  if (n.includes("date")) return "date";
+  if (n.includes("total") || n.includes("amount")) return "total";
+  if (n.includes("item") || n.includes("quantity") || n.includes("price")) return "items";
+  return "general";
+}
+
+function readable(reason: string): string {
+  const r = reason.toLowerCase();
+  if (r.includes("low")) return "Low confidence · check against the receipt";
+  if (r.includes("missing") || r.includes("not_found")) return "Not found on the receipt";
+  return reason || "Please check this";
+}
+
+export type OcrDraft = { fields: TransactionFields; details: ReceiptDetails; flags: ReviewFlag[] };
+
+/**
+ * Turns the reader's answer into a draft transaction. Nothing the reader says is trusted blindly:
+ * values are validated, anything doubtful is left out and flagged for the user to fill in.
+ * Throws a 422 when there is nothing usable (no total and no items) so the user is told to enter it by hand.
+ */
+export function toDraft(ocr: Json): OcrDraft {
+  const unreadable = () =>
+    new ApiError(422, "We couldn't read this receipt. Nothing has been saved.", { code: "unreadable" });
+
   const meta = isObj(ocr.meta) ? ocr.meta : {};
-  if (meta.status !== undefined && meta.status !== "ok") {
-    throw new ApiError(422, "Couldn't read this photo. Try a flat, well-lit, in-focus picture of the whole receipt.");
+  if (meta.status !== undefined && meta.status !== "ok") throw unreadable();
+
+  const flags: ReviewFlag[] = [];
+  const flag = (field: ReviewField, message: string) => {
+    if (!flags.some((f) => f.field === field && f.message === message)) flags.push({ field, message });
+  };
+
+  // --- line items
+  const rawItems = Array.isArray(ocr.items) ? ocr.items.filter(isObj).slice(0, 100) : [];
+  const items: LineItem[] = [];
+  let skipped = 0;
+  let qtyAssumed = 0;
+  for (const raw of rawItems) {
+    const name = text(raw.item_name, 100);
+    const unit = money(raw.unit_price);
+    let total = money(raw.item_total);
+    const q = typeof raw.quantity === "number" && Number.isFinite(raw.quantity) && raw.quantity > 0 && raw.quantity <= 100_000 ? raw.quantity : null;
+    if (!name) {
+      skipped++;
+      continue;
+    }
+    if (total === null && unit !== null) total = Math.round(unit * (q ?? 1));
+    if (total === null) {
+      skipped++;
+      continue;
+    }
+    let quantity = q;
+    if (quantity === null) {
+      quantity = unit && unit > 0 && total % unit === 0 && total / unit > 0 ? total / unit : 1;
+      qtyAssumed++;
+    }
+    items.push({ name, quantity, unitPrice: unit, total });
+  }
+  if (skipped) flag("items", `${skipped} line${skipped > 1 ? "s were" : " was"} unclear and left out. Add ${skipped > 1 ? "them" : "it"} if needed.`);
+  if (qtyAssumed) flag("items", `Quantity wasn't read for ${qtyAssumed} item${qtyAssumed > 1 ? "s" : ""}; please check.`);
+
+  // --- amounts
+  const discount = money(ocr.discount);
+  const itemsSum = items.reduce((a, i) => a + i.total, 0);
+  let amount = money(ocr.total_amount);
+  if (!amount) {
+    amount = Math.max(0, itemsSum - (discount ?? 0)) || null;
+    if (!amount) throw unreadable(); // no total and no items: nothing to review
+    flag("total", "The total wasn't found, so the sum of the items is used. Check it against the receipt.");
   }
 
+  // --- merchant, date, category, account
   const merchant = text(ocr.merchant_name, 60) || null;
-  const items = Array.isArray(ocr.items) ? ocr.items.filter(isObj) : [];
-  const names = items.map((i) => text(i.item_name, 40)).filter(Boolean).slice(0, 3);
-  const note = names.join(", ").slice(0, 120);
+  if (!merchant) flag("merchant", "The merchant name wasn't found. Please type it in.");
+  const date = cleanDate(ocr.receipt_date);
+  if (!date) flag("date", "The date wasn't found or looked wrong, so today is used. Please check it.");
+  const category = guessCategory(merchant);
+  if (!category) flag("category", "Choose a category.");
+  const account = guessAccount(ocr.payment_method);
+  if (!account) flag("account", "Choose the account you paid with.");
 
-  const flags: string[] = [];
+  // --- the reader's own doubts
   const review = isObj(ocr.review) ? ocr.review : {};
   if (Array.isArray(review.flags)) {
-    for (const f of review.flags.filter(isObj).slice(0, 6)) {
-      const field = text(f.field, 40);
-      const reason = text(f.reason, 80);
-      if (field || reason) flags.push([field, reason].filter(Boolean).join(": "));
+    for (const f of review.flags.filter(isObj).slice(0, 8)) {
+      const name = text(f.field, 40);
+      flag(fieldOf(name), readable(text(f.reason, 80)));
     }
   }
 
-  const suggestion: ReceiptSuggestion = {
-    title: merchant,
-    amount: cleanAmount(ocr.total_amount),
-    date: cleanDate(ocr.receipt_date),
-    category: guessCategory(merchant),
-    account: guessAccount(ocr.payment_method),
-    note,
-    itemCount: items.length,
+  const time = typeof ocr.receipt_time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(ocr.receipt_time) ? ocr.receipt_time : null;
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    fields: {
+      type: "expense",
+      title: merchant ?? "Unknown merchant",
+      note: "",
+      amount,
+      date: date ?? today,
+      category: category ?? "other",
+      account: account ?? "cash",
+      status: "needs_review",
+    },
+    details: {
+      address: text(ocr.merchant_address, 200) || null,
+      time,
+      number: text(ocr.receipt_number, 40) || null,
+      subtotal: money(ocr.subtotal),
+      tax: money(ocr.tax),
+      discount,
+      items,
+    },
     flags,
   };
-  if (suggestion.amount === null) flags.unshift("total_amount: not found");
-  if (suggestion.date === null) flags.unshift("receipt_date: not found or not valid");
-  if (suggestion.title === null) flags.unshift("merchant_name: not found");
-  return suggestion;
 }

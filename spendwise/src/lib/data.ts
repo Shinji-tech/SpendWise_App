@@ -16,6 +16,10 @@ export type TransactionStatus = "confirmed" | "needs_review" | "processing";
 /** `url` is set when the file is stored on the server (opens through the authenticated receipt route). */
 export type Receipt = { name: string; size: number; kind: "image" | "pdf"; url?: string };
 
+/** Which field of a scanned receipt the reader was unsure about. */
+export type ReviewField = "merchant" | "date" | "total" | "items" | "category" | "account" | "general";
+export type ReviewFlag = { field: ReviewField; message: string };
+
 export type LineItem = { name: string; quantity: number; unitPrice: number | null; total: number };
 
 /** What was printed on the receipt. Loaded with a single transaction, not with the list. */
@@ -44,6 +48,8 @@ export type Transaction = {
   status: TransactionStatus;
   receipt?: Receipt;
   details?: ReceiptDetails;
+  /** Only on receipt drafts (needs review): what the reader was unsure about. */
+  reviewFlags?: ReviewFlag[];
   createdAt: number;
 };
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ApiError, handle, readJson, requireUser } from "@/server/http";
 import { deleteReceiptFile } from "@/server/receipts";
 import { deleteTransaction, getTransaction, getTransactionWithDetails, updateTransaction } from "@/server/transactions";
+import { parseDetails } from "@/server/details";
 import { fail, validateTransaction } from "@/server/validation";
 
 export const dynamic = "force-dynamic";
@@ -41,7 +42,8 @@ export const PATCH = handle<Ctx>(async (req, { params }) => {
     fail({ status: "A transaction can only be confirmed, not turned back into a draft." });
   }
 
-  const updated = updateTransaction(user.id, params.id, validateTransaction(merged));
+  const details = "details" in body ? parseDetails(body.details) : undefined; // replaces tax, discount and line items
+  const updated = updateTransaction(user.id, params.id, validateTransaction(merged), details);
   if (!updated) throw new ApiError(404, "Transaction not found.");
   return NextResponse.json({ transaction: getTransactionWithDetails(user.id, params.id) ?? updated });
 });

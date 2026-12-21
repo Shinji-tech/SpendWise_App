@@ -6,7 +6,7 @@
  *   node scripts/fake-ocr-server.mjs            # listens on http://localhost:8000
  *   PORT=8001 node scripts/fake-ocr-server.mjs
  *
- * For tests, POST {"mode": "ok" | "partial" | "weird" | "unreadable" | "starting" | "slow"} to /__mode.
+ * For tests, POST {"mode": "ok" | "lowconf" | "partial" | "weird" | "empty" | "unreadable" | "starting" | "slow"} to /__mode.
  */
 import http from "node:http";
 
@@ -43,6 +43,17 @@ const MODES = {
     ...sample(), merchant_name: "  <img src=x onerror=alert(1)>  ".repeat(5), receipt_date: "2999-13-45", total_amount: -5,
     payment_method: { nested: true }, items: "not a list", review: { flags: "nope" },
   }),
+  // the "Low confidence" design: the reader found 75,000đ but the items add up to 65,000đ
+  lowconf: () => ({
+    ...sample(), receipt_number: "HC-1026-0911", total_amount: 75000, subtotal: 65000, tax: 0, discount: 0,
+    items: [
+      { item_name: "Phin Sữa Đá (M)", quantity: 1, unit_price: 39000, item_total: 39000, confidence: 0.95 },
+      { item_name: "Bánh Mì Gà Xé", quantity: 1, unit_price: 26000, item_total: 26000, confidence: 0.93 },
+    ],
+    review: { needs_review: true, flags: [{ field: "total_amount", reason: "low_confidence" }] },
+  }),
+  // nothing usable: no total, no items
+  empty: () => ({ ...sample(), total_amount: null, items: [], subtotal: null }),
   unreadable: () => ({ ...sample(), meta: { status: "error", error: "cannot decode image /srv/secret/path.jpg" } }),
 };
 

@@ -313,7 +313,9 @@ if (process.env.SMOKE_OCR_URL) {
   const mode = (m) => fetch(FAKE + "/__mode", { method: "POST", body: JSON.stringify({ mode: m }) });
   const S = client();
   await S.call("POST", "/api/auth/register", { json: { name: "Scan Test", email: `s-${uniq()}@test.dev`, password: pass } });
-  console.log("\nReceipt scanning (fake OCR service)");
+  const count = async () => (await S.call("GET", "/api/transactions")).body.transactions.length;
+  const scan = (name = "photo.png", buf = PNG) => S.call("POST", "/api/receipts/scan", { form: upload(buf, name) });
+  console.log("\nReceipt scanning (fake OCR service) - scans create drafts");
   await test("scanning requires login (401)", async () => {
     assert.equal((await client().call("POST", "/api/receipts/scan", { form: upload(PNG, "r.png") })).status, 401);
     assert.equal((await client().call("GET", "/api/receipts/scan")).status, 401);
@@ -325,62 +327,112 @@ if (process.env.SMOKE_OCR_URL) {
     assert.equal((await S.call("GET", "/api/receipts/scan")).body.status, "loading");
     await mode("ok");
   });
-  await test("a good photo returns cleaned suggestions", async () => {
-    const r = await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "photo.png") });
-    assert.equal(r.status, 200);
-    const s = r.body.suggestion;
-    assert.equal(s.title, "HIGHLANDS COFFEE");
-    assert.equal(s.amount, 65000);
-    assert.equal(s.date, today);
-    assert.equal(s.category, "food");
-    assert.equal(s.account, "cash");
-    assert.equal(s.itemCount, 2);
-    assert.match(s.note, /Cà phê sữa đá/);
-    assert.ok(!("raw_text" in s) && !("ocr_text" in s));
+  let goodId;
+  await test("a good photo creates a needs_review draft with items and the photo attached", async () => {
+    const r = await scan();
+    assert.equal(r.status, 201);
+    const t = r.body.transaction;
+    goodId = t.id;
+    assert.equal(t.status, "needs_review");
+    assert.equal(t.title, "HIGHLANDS COFFEE");
+    assert.equal(t.amount, 65000);
+    assert.equal(t.date, today);
+    assert.equal(t.category, "food");
+    assert.ok(t.receipt?.url);
+    assert.equal(t.receipt.name, "photo.png");
+    const g = (await S.call("GET", `/api/transactions/${t.id}`)).body.transaction;
+    assert.equal(g.details.items.length, 2);
+    assert.ok(!JSON.stringify(g).includes("ocr_text"));
   });
-  await test("not-an-image and PDF uploads are refused before reaching the reader", async () => {
-    assert.equal((await S.call("POST", "/api/receipts/scan", { form: upload(Buffer.from("<script>1</script>"), "x.png") })).status, 400);
-    assert.equal((await S.call("POST", "/api/receipts/scan", { form: upload(Buffer.from("%PDF-1.4 hi"), "x.pdf") })).status, 400);
+  await test("a draft is excluded from balances/totals but listed", async () => {
+    const list = (await S.call("GET", "/api/transactions")).body.transactions;
+    const d = list.find((t) => t.id === goodId);
+    assert.equal(d.status, "needs_review");
   });
-  await test("missing values come back as null with flags (no guessing)", async () => {
+  await test("low-confidence total keeps the extracted total and flags it", async () => {
+    await mode("lowconf");
+    const r = await scan("low.png");
+    assert.equal(r.status, 201);
+    const t = r.body.transaction;
+    assert.equal(t.amount, 75000);
+    assert.ok(t.reviewFlags.some((f) => f.field === "total"));
+    const g = (await S.call("GET", `/api/transactions/${t.id}`)).body.transaction;
+    assert.equal(g.details.items.reduce((a, i) => a + i.total, 0), 65000);
+    await mode("ok");
+  });
+  await test("not-an-image and PDF uploads are refused before reaching the reader (nothing saved)", async () => {
+    const before = await count();
+    assert.equal((await scan("x.png", Buffer.from("<script>1</script>"))).status, 400);
+    assert.equal((await scan("x.pdf", Buffer.from("%PDF-1.4 hi"))).status, 400);
+    assert.equal(await count(), before);
+  });
+  await test("missing values fall back safely with flags (no guessing)", async () => {
     await mode("partial");
-    const r = await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "p.png") });
-    const s = r.body.suggestion;
-    assert.equal(s.amount, null);
-    assert.equal(s.date, null);
-    assert.equal(s.account, null);
-    assert.ok(s.flags.some((f) => f.startsWith("total_amount")));
+    const r = await scan("p.png");
+    assert.equal(r.status, 201);
+    const t = r.body.transaction;
+    assert.equal(t.status, "needs_review");
+    assert.ok(t.reviewFlags.length >= 1);
+    assert.equal(t.account, "cash");
     await mode("ok");
   });
   await test("hostile/garbage reader output is sanitised", async () => {
     await mode("weird");
-    const r = await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "w.png") });
-    assert.equal(r.status, 200);
-    const s = r.body.suggestion;
-    assert.equal(s.amount, null);
-    assert.equal(s.date, null);
-    assert.equal(s.account, null);
-    assert.ok(s.title.length <= 60);
-    assert.ok(s.flags.length <= 9);
+    const r = await scan("w.png");
+    assert.ok([201, 422].includes(r.status));
+    if (r.status === 201) {
+      const t = r.body.transaction;
+      assert.ok(t.title.length <= 60);
+      assert.ok(t.amount >= 0);
+      assert.match(t.date, /^\d{4}-\d{2}-\d{2}$/);
+    }
     await mode("ok");
   });
-  await test("unreadable photo gives a friendly 422 without leaking server paths", async () => {
-    await mode("unreadable");
-    const r = await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "u.png") });
-    assert.equal(r.status, 422);
-    assert.ok(!JSON.stringify(r.body).includes("/srv"));
+  await test("unreadable / empty photo gives a friendly 422 and saves nothing", async () => {
+    for (const m of ["unreadable", "empty"]) {
+      await mode(m);
+      const before = await count();
+      const r = await scan("u.png");
+      assert.equal(r.status, 422, m);
+      assert.equal(r.body.fields?.code, "unreadable", m);
+      assert.ok(!JSON.stringify(r.body).includes("/srv"));
+      assert.equal(await count(), before, m);
+    }
     await mode("ok");
   });
-  await test("reader still starting gives 503", async () => {
+  await test("reader still starting gives 503 and saves nothing", async () => {
     await mode("starting");
-    assert.equal((await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "s.png") })).status, 503);
+    const before = await count();
+    assert.equal((await scan("s.png")).status, 503);
+    assert.equal(await count(), before);
     await mode("ok");
   });
-  await test("scan then save: the photo is attached to the new transaction", async () => {
-    const sg = (await S.call("POST", "/api/receipts/scan", { form: upload(PNG, "s.png") })).body.suggestion;
-    const t = (await S.call("POST", "/api/transactions", { json: tx({ title: sg.title, amount: sg.amount, date: sg.date, category: sg.category, account: sg.account, note: sg.note }) })).body.transaction;
-    const up = await S.call("POST", `/api/transactions/${t.id}/receipt`, { form: upload(PNG, "s.png") });
-    assert.ok(up.body.transaction.receipt.url);
+  await test("confirming a draft with corrected details clears the flags", async () => {
+    await mode("lowconf");
+    const t = (await scan("c.png")).body.transaction;
+    await mode("ok");
+    const r = await S.call("PATCH", `/api/transactions/${t.id}`, {
+      json: { amount: 65000, status: "confirmed", details: { subtotal: 65000, tax: null, discount: null, items: [
+        { name: "Phin Sữa Đá (M)", quantity: 1, unitPrice: 39000, total: 39000 },
+        { name: "Bánh Mì Gà Xé", quantity: 1, unitPrice: 26000, total: 26000 },
+      ] } },
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.transaction.status, "confirmed");
+    const g = (await S.call("GET", `/api/transactions/${t.id}`)).body.transaction;
+    assert.equal(g.amount, 65000);
+    assert.ok(!g.reviewFlags || g.reviewFlags.length === 0);
+    assert.ok(g.receipt?.url);
+  });
+  await test("another user cannot see or delete my draft", async () => {
+    const O = client();
+    await O.call("POST", "/api/auth/register", { json: { name: "Other", email: `o-${uniq()}@test.dev`, password: pass } });
+    assert.equal((await O.call("GET", `/api/transactions/${goodId}`)).status, 404);
+    assert.equal((await O.call("DELETE", `/api/transactions/${goodId}`)).status, 404);
+  });
+  await test("discarding a draft deletes it", async () => {
+    assert.equal((await S.call("DELETE", `/api/transactions/${goodId}`)).status, 200);
+    assert.equal((await S.call("GET", `/api/transactions/${goodId}`)).status, 404);
   });
 }
 

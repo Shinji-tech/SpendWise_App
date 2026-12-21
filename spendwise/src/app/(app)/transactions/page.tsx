@@ -23,7 +23,7 @@ import {
 
 export default function TransactionsPage() {
   const { transactions, now } = useTransactions();
-  const { summary, openAdd, openEdit } = useShell();
+  const { summary, openAdd } = useShell();
   const router = useRouter();
 
   const [filters, setFiltersState] = useState<Filters>(DEFAULT_FILTERS);
@@ -120,10 +120,9 @@ export default function TransactionsPage() {
               sort={sort}
               onSort={onSort}
               onOpen={(id) => {
-                // Posted transactions open their detail page; drafts open the editor until they are reviewed.
+                // Posted transactions open their detail page; receipt drafts open the review screen.
                 const t = transactions.find((x) => x.id === id);
-                if (t && t.status === "confirmed") router.push(`/transactions/${id}`);
-                else openEdit(id);
+                router.push(t && t.status !== "confirmed" ? `/scan-receipt/${id}` : `/transactions/${id}`);
               }}
               onCategory={(c: TransactionCategory) => setFilters({ ...filters, category: c })}
             />

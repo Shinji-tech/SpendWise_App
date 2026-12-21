@@ -26,7 +26,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/dashboard`       | SpendWise · Web · Dashboard       |
 | `/transactions`    | SpendWise · Web · Transaction (list, add and edit) |
 | `/transactions/:id` | SpendWise Web · Transaction Details (receipt, line items, category, edit, delete, download) |
-| `/scan-receipt`    | Photo → OCR → prefilled Add transaction drawer (needs the OCR service, see below) |
+| `/scan-receipt`    | SpendWise · Web · Scan receipt (upload, processing, failure; needs the OCR service, see below) |
+| `/scan-receipt/:id` | SpendWise · Web · Receipt review (check the original, correct fields, confirm or discard a scanned draft) |
 | `/budgets`, `/goals`, … | Placeholders (not designed yet) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
@@ -54,7 +55,7 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 
 - Filters: search, type, category, account and date (presets or a custom range). Clicking a category in the table filters by it. "Clear filters" resets everything
 - Sortable by date and amount, 10 records per page
-- Click a posted transaction (or focus it and press Enter) to open its **detail page**: attached receipt (or a rebuilt preview when only the details were stored), line items, tax, discount, total, change category, **Download receipt**, Edit and Delete. Receipt drafts still open the editor
+- Click a posted transaction (or focus it and press Enter) to open its **detail page**: attached receipt (or a rebuilt preview when only the details were stored), line items, tax, discount, total, change category, **Download receipt**, Edit and Delete. Receipt drafts (Needs review) open **Receipt review** instead
 - The same slide-over handles **Add** and **Edit**, and the top-bar "Add transaction" button opens it from any page
 - Deleting asks "Delete this transaction?" first; saving shows "Transaction saved · Your balance and budgets are up to date."
 - Receipt drafts (Needs review / Processing) are excluded from every total. Confirming one from the drawer posts it
@@ -118,8 +119,9 @@ The OCR is the separate Python project `vietnamese_receipt_ocr` (PaddleOCR detec
 ```
 browser ─ photo ─▶ POST /api/receipts/scan (SpendWise, login required)
                         └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service, no login of its own)
-browser ◀─ suggested merchant / total / date / category / account / flags
-user checks them in the Add transaction drawer ─▶ Save ─▶ transaction + the photo are stored
+SpendWise saves a DRAFT (status needs_review) with the photo, line items and review flags
+browser ─▶ /scan-receipt/:id  (Receipt review) ─ Confirm and save ─▶ posted to balances, budgets, analytics
+                                               └ Discard ─▶ draft and photo deleted
 ```
 
 Run both side by side:
@@ -136,8 +138,13 @@ Set `OCR_API_URL` (default `http://localhost:8000`) and `OCR_TIMEOUT_MS` (defaul
 - The Scan receipt page shows whether the reader is ready, starting or offline, and gives friendly errors for unreadable photos
 - The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 10 MB checked by real file type, and forwards the photo under its own file name. Keep the OCR service on a private network or `localhost`
 - Everything the service returns is treated as untrusted: amounts must be positive whole numbers, dates real and not in the future, text is length-limited, and anything doubtful becomes "not found" instead of a guess. Raw OCR text and boxes are not sent to the browser
-- Category is guessed only from well-known merchants (Highlands, Grab, EVN, Uniqlo, …) and the account from the payment method; otherwise the field is left for the user. Nothing is saved until the user presses Save, and the receipt reader's own review flags are shown above the form
-- Scanned receipts are saved as normal confirmed transactions. The "Needs review / Processing" drafts in the sample data are not produced by scanning yet
+- A scan **creates a draft**, so it survives a page refresh and shows in Transactions as "Needs review". Drafts are excluded from every balance, budget and chart until you press **Confirm and save**
+- Receipt review compares the *extracted total* with the *computed total* (sum of line items − discount; tax is treated as already included in prices). When they differ, the page shows an amber banner and **Confirm and save stays disabled** until you correct the total or press **Use computed total**. Line items can be edited ("Add or edit line items")
+- Fields the reader was unsure about (merchant, date, total, items, category, account) are highlighted amber; they clear as you edit them
+- Category is guessed only from well-known merchants (Highlands, Grab, EVN, Uniqlo, …) and the account from the payment method; otherwise the field falls back to Other / Cash **and is flagged**
+- If nothing usable is read (no total and no items), the page shows "We couldn't read this receipt", nothing is saved, and **Enter manually** opens the Add drawer with your file attached
+- The upload percentage is real; once the photo is sent the OCR works without any percentage, so the bar becomes an indeterminate animation. **Cancel scan** aborts the request and no draft is created
+- PDFs can be uploaded on the Scan page but the reader only supports images, so they go to manual entry with the PDF attached
 - `SMOKE_OCR_URL=http://localhost:8000 npm run test:api` (or `npm run test:scan`) adds the scan checks, with the stand-in service running
 
 ## Structure

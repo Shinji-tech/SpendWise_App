@@ -1,120 +1,132 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "@/components/AppShell";
-import Alert from "@/components/Alert";
-import { ScanIcon } from "@/components/app-icons";
-import { SpinnerIcon } from "@/components/icons";
+import { FileIcon, ScanIcon } from "@/components/app-icons";
 import { ApiClientError } from "@/lib/api";
-import { CATEGORY_LABEL, ACCOUNT_LABEL } from "@/lib/data";
-import { formatBytes, formatDate, formatVnd } from "@/lib/format";
-import { readerStatus, scanReceipt, type ReaderStatus, type ReceiptSuggestion } from "@/lib/ocr";
+import { formatBytes } from "@/lib/format";
+import { readerStatus, scanReceipt, type ReaderStatus, type ScanHandle } from "@/lib/ocr";
+import { useTransactions } from "@/lib/store";
 
 const MAX_BYTES = 10 * 1024 * 1024;
-const ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
+const ACCEPT = "image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf";
 
-const STATUS_TEXT: Record<ReaderStatus | "checking", { label: string; dot: string }> = {
+const READER: Record<ReaderStatus | "checking", { label: string; dot: string }> = {
   checking: { label: "Checking the receipt reader…", dot: "bg-ink-400" },
   ready: { label: "Receipt reader ready", dot: "bg-emerald-500" },
-  loading: { label: "Receipt reader is starting (first start can take a few minutes)", dot: "bg-amber-500" },
+  loading: { label: "Receipt reader is starting (the first start can take a few minutes)", dot: "bg-amber-500" },
   error: { label: "Receipt reader has a problem", dot: "bg-red-500" },
   offline: { label: "Receipt reader is offline", dot: "bg-red-500" },
 };
 
-function Row({ label, value, missing }: { label: string; value: string | null; missing?: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4 border-b border-ink-100 py-2 last:border-0">
-      <dt className="text-sm text-ink-500">{label}</dt>
-      <dd className={`text-right text-sm font-semibold ${value ? "text-ink-900" : "text-amber-600"}`}>{value ?? missing ?? "Not found"}</dd>
-    </div>
-  );
-}
+const STEPS = [
+  { title: "Capture or upload", text: "Include the merchant name, date, items and total." },
+  { title: "Review extracted details", text: "We highlight uncertain fields for you to check." },
+  { title: "Confirm and save", text: "Nothing is posted until you confirm it." },
+];
+
+type Phase =
+  | { kind: "idle" }
+  | { kind: "processing"; file: File; upload: number }
+  | { kind: "failed"; file: File; message: string; unreadable: boolean }
+  | { kind: "pdf"; file: File };
+
+const card = "rounded-2xl border border-ink-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
+const primaryBtn =
+  "inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent-600 px-4 text-sm font-semibold text-white transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 disabled:bg-accent-400";
+const outlineBtn =
+  "inline-flex h-10 items-center justify-center rounded-xl border border-ink-200 bg-white px-4 text-sm font-semibold text-accent-600 transition hover:bg-accent-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200";
 
 export default function ScanReceiptPage() {
+  const router = useRouter();
   const { openScanned } = useShell();
+  const { reload } = useTransactions();
   const inputRef = useRef<HTMLInputElement>(null);
+  const scanRef = useRef<ScanHandle | null>(null);
   const [reader, setReader] = useState<ReaderStatus | "checking">("checking");
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ReceiptSuggestion | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const checkReader = useCallback(async () => setReader(await readerStatus()), []);
   useEffect(() => {
     void checkReader();
   }, [checkReader]);
-
-  // Poll while the models are still loading.
   useEffect(() => {
     if (reader !== "loading") return;
     const id = setInterval(() => void checkReader(), 4000);
     return () => clearInterval(id);
   }, [reader, checkReader]);
 
-  useEffect(() => {
-    if (!file) return setPreview(null);
-    const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
+  // Leaving the page cancels a scan in progress, so nothing is created behind the user's back.
+  useEffect(() => () => scanRef.current?.cancel(), []);
 
-  const choose = useCallback((f: File | undefined | null) => {
-    if (!f) return;
-    setResult(null);
-    if (!/^image\/(jpeg|png|webp)$/.test(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name)) {
-      setFile(null);
-      return setError("Use a JPG, PNG or WEBP photo of the receipt.");
-    }
-    if (f.size > MAX_BYTES) {
-      setFile(null);
-      return setError("That photo is larger than 10 MB.");
-    }
-    setError(null);
-    setFile(f);
-  }, []);
+  const start = useCallback(
+    async (file: File) => {
+      setPhase({ kind: "processing", file, upload: 0 });
+      const handle = scanReceipt(file, (upload) =>
+        setPhase((p) => (p.kind === "processing" && p.file === file ? { ...p, upload } : p)),
+      );
+      scanRef.current = handle;
+      try {
+        const draft = await handle.result;
+        scanRef.current = null;
+        await reload(); // so the new draft is in the list
+        router.push(`/scan-receipt/${draft.id}`);
+      } catch (err) {
+        scanRef.current = null;
+        if (err instanceof ApiClientError && err.status === 499) return; // the user cancelled
+        const unreadable = err instanceof ApiClientError && err.status === 422;
+        setPhase({
+          kind: "failed",
+          file,
+          unreadable,
+          message: unreadable
+            ? "The image is too blurry to extract reliable details. Nothing has been saved."
+            : err instanceof ApiClientError
+              ? `${err.message} Nothing has been saved.`
+              : "Something went wrong. Nothing has been saved.",
+        });
+        void checkReader();
+      }
+    },
+    [router, checkReader, reload],
+  );
+
+  const choose = useCallback(
+    (f: File | undefined | null) => {
+      if (!f) return;
+      setNotice(null);
+      const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+      const isImage = /^image\/(jpeg|png|webp)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
+      if (!isPdf && !isImage) return setNotice("Use a JPG, PNG or PDF file.");
+      if (f.size > MAX_BYTES) return setNotice("That file is larger than 10 MB.");
+      if (isPdf) return setPhase({ kind: "pdf", file: f });
+      void start(f);
+    },
+    [start],
+  );
 
   // Pasting a screenshot or copied image also works.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const img = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
-      if (img) choose(img);
+      if (img && phase.kind !== "processing") choose(img);
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [choose]);
+  }, [choose, phase.kind]);
 
-  async function read() {
-    if (!file || busy) return;
-    setBusy(true);
-    setError(null);
-    setResult(null);
-    try {
-      setResult(await scanReceipt(file));
-      void checkReader();
-    } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : "Couldn't read the receipt. Please try again.");
-      void checkReader();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function reset() {
-    setFile(null);
-    setResult(null);
-    setError(null);
-  }
-
-  const status = STATUS_TEXT[reader];
+  const busy = phase.kind === "processing";
+  const status = READER[reader];
 
   return (
-    <div className="mx-auto max-w-3xl py-2">
+    <div className="space-y-4 pb-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink-900">Scan receipt</h1>
-          <p className="mt-1 text-sm text-ink-500">Take or upload a photo and SpendWise fills in the transaction for you to check.</p>
+          <p className="mt-1 text-sm text-ink-500">Turn your receipts into personal expense records.</p>
         </div>
         <span className="inline-flex items-center gap-2 rounded-full border border-ink-200 bg-white px-3 py-1 text-xs text-ink-700" role="status">
           <span className={`h-2 w-2 rounded-full ${status.dot}`} aria-hidden="true" />
@@ -122,120 +134,168 @@ export default function ScanReceiptPage() {
         </span>
       </div>
 
-      <div className="mt-4 grid gap-4 md:grid-cols-2">
-        {/* Photo */}
-        <div className="rounded-2xl border border-ink-200 bg-white p-4">
-          <input ref={inputRef} type="file" accept={ACCEPT} className="hidden" aria-label="Receipt photo" onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ""; }} />
-          {preview && file ? (
-            <div>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={preview} alt="Receipt preview" className="mx-auto max-h-80 w-auto rounded-lg border border-ink-200 object-contain" />
-              <p className="mt-2 truncate text-center text-xs text-ink-500">
-                {file.name} · {formatBytes(file.size)}
-              </p>
-              <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
-                <button
-                  type="button"
-                  onClick={() => void read()}
-                  disabled={busy}
-                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent-600 text-sm font-semibold text-white transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 disabled:bg-accent-400"
-                >
-                  {busy && <SpinnerIcon />}
-                  {busy ? "Reading receipt…" : result ? "Read again" : "Read receipt"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  disabled={busy}
-                  className="h-10 rounded-xl border border-ink-200 bg-white px-3 text-sm font-semibold text-accent-600 transition hover:bg-accent-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 disabled:opacity-60"
-                >
-                  Change
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                choose(e.dataTransfer.files?.[0]);
-              }}
-              className={`flex h-72 w-full flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 text-center transition focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 ${
-                dragging ? "border-accent-500 bg-accent-50" : "border-ink-200 hover:border-accent-400 hover:bg-accent-50/50"
-              }`}
-            >
-              <ScanIcon className="h-9 w-9 text-accent-600" />
-              <span className="mt-3 text-sm font-semibold text-ink-900">Choose a receipt photo</span>
-              <span className="mt-1 text-xs text-ink-500">Drop it here, paste it, or click · JPG, PNG or WEBP · up to 10 MB</span>
-            </button>
-          )}
-          <p className="mt-3 text-xs text-ink-500">Tip: lay the receipt flat, in good light, with the whole paper in the photo.</p>
-        </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPT}
+        className="hidden"
+        aria-label="Receipt file"
+        onChange={(e) => {
+          choose(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
 
-        {/* Result */}
-        <div className="rounded-2xl border border-ink-200 bg-white p-4">
-          <h2 className="text-sm font-semibold text-ink-900">What the reader found</h2>
-          {error && (
-            <div className="mt-3">
-              <Alert tone="error">{error}</Alert>
-            </div>
-          )}
-          {busy && (
-            <p className="mt-4 text-sm text-ink-500" role="status">
-              Reading your receipt… this can take up to a minute, longer the very first time while the models load.
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        {/* Upload */}
+        <section className={`${card} p-5`} aria-labelledby="upload-heading">
+          <h2 id="upload-heading" className="text-[15px] font-semibold text-ink-900">
+            Upload a receipt
+          </h2>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!busy) setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              if (!busy) choose(e.dataTransfer.files?.[0]);
+            }}
+            className={`mt-3 flex flex-col items-center rounded-xl border-2 border-dashed px-4 py-10 text-center transition ${
+              dragging ? "border-accent-500 bg-accent-50" : "border-ink-200 bg-ink-100/40"
+            }`}
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-50 text-accent-600">
+              <ScanIcon className="h-6 w-6" />
+            </span>
+            <p className="mt-3 text-sm font-semibold text-ink-900">Drag and drop your receipt here</p>
+            <p className="mt-0.5 text-xs text-ink-500">or choose a file from your device</p>
+            <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className={`${primaryBtn} mt-4`}>
+              Choose receipt
+            </button>
+            <p className="mt-3 text-xs text-ink-500">JPG, PNG or PDF · one receipt · up to 10 MB</p>
+          </div>
+          {notice && (
+            <p role="alert" className="mt-2 text-xs text-red-600">
+              {notice}
             </p>
           )}
-          {!busy && !result && !error && <p className="mt-4 text-sm text-ink-500">Pick a photo and press “Read receipt”. Nothing is saved until you confirm.</p>}
+        </section>
 
-          {result && !busy && (
-            <div className="mt-2">
-              <dl>
-                <Row label="Merchant" value={result.title} />
-                <Row label="Total" value={result.amount ? formatVnd(result.amount) : null} />
-                <Row label="Date" value={result.date ? formatDate(result.date) : null} />
-                <Row label="Category" value={result.category ? CATEGORY_LABEL[result.category] : null} missing="Choose it next" />
-                <Row label="Account" value={result.account ? ACCOUNT_LABEL[result.account] : null} missing="Choose it next" />
-                <Row label="Items read" value={String(result.itemCount)} />
-              </dl>
-              {result.flags.length > 0 && (
-                <div className="mt-3">
-                  <Alert tone="info">
-                    <p className="font-medium">Please double-check:</p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                      {result.flags.map((f) => (
-                        <li key={f}>{f}</li>
-                      ))}
-                    </ul>
-                  </Alert>
+        {/* Tips */}
+        <section className={`${card} p-5`} aria-labelledby="tips-heading">
+          <h2 id="tips-heading" className="text-[15px] font-semibold text-ink-900">
+            A clearer receipt, a better result
+          </h2>
+          <p className="mt-0.5 text-xs text-ink-500">You stay in control of every expense.</p>
+          <ol className="mt-4 space-y-3.5">
+            {STEPS.map((s, i) => (
+              <li key={s.title} className="flex gap-3">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-50 text-xs font-semibold text-accent-700">{i + 1}</span>
+                <div>
+                  <p className="text-sm font-semibold text-ink-900">{s.title}</p>
+                  <p className="text-xs text-ink-500">{s.text}</p>
                 </div>
-              )}
-              <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+              </li>
+            ))}
+          </ol>
+          <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Tip: avoid shadows, folds and cropped totals.</p>
+        </section>
+      </div>
+
+      {/* Current upload */}
+      {phase.kind !== "idle" && (
+        <section className={`${card} p-5`} aria-labelledby="current-heading" aria-live="polite">
+          <h2 id="current-heading" className="text-[15px] font-semibold text-ink-900">
+            Current upload
+          </h2>
+
+          {phase.kind === "processing" && (
+            <div className="mt-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="flex min-w-0 items-center gap-2 text-sm text-ink-700">
+                  <ScanIcon className="h-4 w-4 shrink-0 text-accent-600" />
+                  <span className="truncate">{phase.file.name}</span>
+                </p>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-50 px-2 py-0.5 text-[11px] font-semibold text-accent-700">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-600" aria-hidden="true" />
+                  Processing
+                </span>
+              </div>
+              <p className="mt-3 text-sm font-semibold text-ink-900">Reading your receipt…</p>
+              <div
+                className="mt-2 h-2 overflow-hidden rounded-full bg-ink-100"
+                role="progressbar"
+                aria-label="Reading your receipt"
+                {...(phase.upload < 100 ? { "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": phase.upload } : {})}
+              >
+                {phase.upload < 100 ? (
+                  <div className="h-full rounded-full bg-accent-600 transition-[width]" style={{ width: `${phase.upload}%` }} />
+                ) : (
+                  <div className="h-full w-1/3 animate-indeterminate rounded-full bg-accent-600" />
+                )}
+              </div>
+              <p className="mt-1.5 text-xs text-ink-500">
+                {phase.upload < 100 ? `${phase.upload}% · Uploading your receipt` : "Extracting merchant, items and totals"}
+              </p>
+              <p className="mt-3 text-xs text-ink-500">You&apos;ll review the details before anything is saved.</p>
+              <button type="button" onClick={() => scanRef.current?.cancel()} className={`${outlineBtn} mt-4 w-full`}>
+                Cancel scan
+              </button>
+            </div>
+          )}
+
+          {phase.kind === "failed" && (
+            <div className="mt-3">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-50 text-red-600">
+                <ScanIcon className="h-5 w-5" />
+              </span>
+              <p className="mt-3 text-lg font-semibold text-ink-900">We couldn&apos;t read this receipt</p>
+              <p className="mt-1 text-sm text-ink-500">{phase.message}</p>
+              <div className="mt-3 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
+                <p className="font-semibold">Try a clearer photo</p>
+                <p className="mt-0.5">Use even light and include the merchant, items and total.</p>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() => file && openScanned({ suggestion: result, file })}
-                  className="h-10 rounded-xl bg-accent-600 text-sm font-semibold text-white transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200"
+                  onClick={() => (phase.unreadable ? inputRef.current?.click() : void start(phase.file))}
+                  className={primaryBtn}
                 >
-                  Review &amp; save
+                  {phase.unreadable ? "Retry upload" : "Try again"}
                 </button>
-                <button
-                  type="button"
-                  onClick={reset}
-                  className="h-10 rounded-xl border border-ink-200 bg-white px-3 text-sm font-semibold text-accent-600 transition hover:bg-accent-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200"
-                >
-                  Scan another
+                <button type="button" onClick={() => openScanned({ file: phase.file })} className={outlineBtn}>
+                  Enter manually
                 </button>
               </div>
             </div>
           )}
-        </div>
-      </div>
+
+          {phase.kind === "pdf" && (
+            <div className="mt-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="flex min-w-0 items-center gap-2 text-sm text-ink-700">
+                  <FileIcon className="h-4 w-4 shrink-0 text-accent-600" />
+                  <span className="truncate">{phase.file.name}</span>
+                  <span className="shrink-0 text-xs text-ink-500">{formatBytes(phase.file.size)}</span>
+                </p>
+              </div>
+              <p className="mt-3 text-sm font-semibold text-ink-900">PDF receipts can&apos;t be read automatically yet</p>
+              <p className="mt-1 text-sm text-ink-500">Photos (JPG, PNG, WEBP) are scanned. For a PDF, enter the details yourself and the file is attached to the transaction.</p>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button type="button" onClick={() => openScanned({ file: phase.file })} className={primaryBtn}>
+                  Enter manually
+                </button>
+                <button type="button" onClick={() => setPhase({ kind: "idle" })} className={outlineBtn}>
+                  Choose another file
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
