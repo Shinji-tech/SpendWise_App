@@ -190,7 +190,7 @@ function clearSessionCookie(reply: FastifyReply, secure: boolean) {
   reply.header("Set-Cookie", parts.join("; "));
 }
 
-function requireFrontendOrigin(frontendOrigin: string) {
+export function requireFrontendOrigin(frontendOrigin: string) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.headers.origin !== frontendOrigin) {
       return sendError(
@@ -236,7 +236,6 @@ export async function registerAuthRoutes(
   options: AuthRoutesOptions,
 ): Promise<void> {
   const originCheck = requireFrontendOrigin(options.frontendOrigin);
-  app.decorateRequest("authenticatedUser", null);
 
   app.post<{ Body: RegisterBody }>(
     "/register",

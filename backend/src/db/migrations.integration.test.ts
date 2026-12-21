@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import test from "node:test";
 import { buildApp } from "../app.js";
+import { createPostgresAccountRepository } from "../accounts/repository.js";
 import { createPostgresAuthRepository } from "../auth/repository.js";
 import { runMigrations } from "./migrate.js";
 import { seedCategories } from "./seed.js";
@@ -67,10 +68,12 @@ test(
       }
 
       const email = `auth-${randomUUID()}@example.test`;
+      const secondEmail = `account-owner-${randomUUID()}@example.test`;
       const password = "integration test password";
       const authApp = buildApp({
         frontendOrigin: "http://localhost:3000",
         authRepository: createPostgresAuthRepository(pool),
+        accountRepository: createPostgresAccountRepository(pool),
         sessionTtlSeconds: 7 * 24 * 60 * 60,
         loggerEnabled: false,
         checkDatabase: async () => {
@@ -118,6 +121,34 @@ test(
         assert.equal(storedSession.rows[0]?.token_hash, sessionTokenHash);
         assert.notEqual(storedSession.rows[0]?.token_hash, token);
 
+        const secondRegistration = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/auth/register",
+          headers,
+          payload: { name: "Other User", email: secondEmail, password },
+        });
+        assert.equal(secondRegistration.statusCode, 200);
+        const secondLogin = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/auth/login",
+          headers,
+          payload: { email: secondEmail, password },
+        });
+        assert.equal(secondLogin.statusCode, 200);
+        const secondCookieHeader = secondLogin.headers["set-cookie"];
+        const secondCookie = Array.isArray(secondCookieHeader)
+          ? secondCookieHeader[0]
+          : secondCookieHeader;
+        if (typeof secondCookie !== "string") {
+          throw new Error("Second login did not set a session cookie.");
+        }
+        const secondToken = secondCookie.split(";", 1)[0]!.split("=", 2)[1]!;
+        const secondUserResult = await pool.query<{ id: string }>(
+          "SELECT id FROM users WHERE email = $1",
+          [secondEmail],
+        );
+        const secondUserId = secondUserResult.rows[0]!.id;
+
         const currentUser = await authApp.inject({
           method: "GET",
           url: "/api/v1/auth/me",
@@ -125,6 +156,116 @@ test(
         });
         assert.equal(currentUser.statusCode, 200);
         assert.equal(currentUser.json().data.user.id, userId);
+
+        const emptyAccounts = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/accounts",
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.deepEqual(emptyAccounts.json(), { data: { accounts: [] } });
+        const otherUserAccounts = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/accounts",
+          headers: { cookie: `spendwise_session=${secondToken}` },
+        });
+        assert.deepEqual(otherUserAccounts.json(), { data: { accounts: [] } });
+
+        const accountName = "Cash'); DROP TABLE accounts;--";
+        const createAccount = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/accounts",
+          headers: { ...headers, cookie: `spendwise_session=${token}` },
+          payload: { name: accountName, type: "cash", openingBalanceMinor: 50_000 },
+        });
+        assert.equal(createAccount.statusCode, 201);
+        const accountId = createAccount.json().data.account.id as string;
+        assert.equal(createAccount.json().data.account.name, accountName);
+        assert.equal(createAccount.json().data.account.currency, "VND");
+        assert.equal(createAccount.json().data.account.openingBalanceMinor, 50_000);
+        assert.equal("userId" in createAccount.json().data.account, false);
+        const accountOwner = await pool.query<{ user_id: string }>(
+          "SELECT user_id FROM accounts WHERE id = $1 AND user_id = $2",
+          [accountId, userId],
+        );
+        assert.equal(accountOwner.rowCount, 1);
+        assert.notEqual(accountOwner.rows[0]?.user_id, secondUserId);
+
+        for (const [method, suffix, payload] of [
+          ["GET", "", undefined],
+          ["PATCH", "", { name: "Unauthorized update" }],
+          ["DELETE", "", undefined],
+        ] as const) {
+          const response = await authApp.inject({
+            method,
+            url: `/api/v1/accounts/${accountId}${suffix}`,
+            headers: {
+              origin: "http://localhost:3000",
+              cookie: `spendwise_session=${secondToken}`,
+              ...(payload ? { "content-type": "application/json" } : {}),
+            },
+            ...(payload ? { payload } : {}),
+          });
+          assert.equal(response.statusCode, 404);
+          assert.equal(response.json().error.code, "ACCOUNT_NOT_FOUND");
+        }
+
+        const [rename, updateBalance] = await Promise.all([
+          authApp.inject({
+            method: "PATCH",
+            url: `/api/v1/accounts/${accountId}`,
+            headers: { ...headers, cookie: `spendwise_session=${token}` },
+            payload: { name: "Updated Cash" },
+          }),
+          authApp.inject({
+            method: "PATCH",
+            url: `/api/v1/accounts/${accountId}`,
+            headers: { ...headers, cookie: `spendwise_session=${token}` },
+            payload: { type: "wallet", openingBalanceMinor: 75_000 },
+          }),
+        ]);
+        assert.equal(rename.statusCode, 200);
+        assert.equal(updateBalance.statusCode, 200);
+        const updatedAccount = await authApp.inject({
+          method: "GET",
+          url: `/api/v1/accounts/${accountId}`,
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(updatedAccount.statusCode, 200);
+        assert.equal(updatedAccount.json().data.account.name, "Updated Cash");
+        assert.equal(updatedAccount.json().data.account.type, "wallet");
+        assert.equal(updatedAccount.json().data.account.openingBalanceMinor, 75_000);
+
+        const transactionId = randomUUID();
+        await pool.query(
+          `INSERT INTO transactions
+             (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id)
+           VALUES ($1, $2, $3, 'expense', 'Account archive test', '', 125, 'VND', CURRENT_DATE, 'other')`,
+          [userId, transactionId, accountId],
+        );
+        const archive = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/accounts/${accountId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${secondToken}` },
+        });
+        assert.equal(archive.statusCode, 404);
+        const ownerArchive = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/accounts/${accountId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(ownerArchive.statusCode, 200);
+        assert.ok(ownerArchive.json().data.account.archivedAt);
+        const retainedTransaction = await pool.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM transactions WHERE user_id = $1 AND account_id = $2",
+          [userId, accountId],
+        );
+        assert.equal(retainedTransaction.rows[0]?.count, "1");
+        const activeAccounts = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/accounts",
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.deepEqual(activeAccounts.json(), { data: { accounts: [] } });
 
         const logout = await authApp.inject({
           method: "POST",
@@ -149,7 +290,14 @@ test(
         );
       } finally {
         await authApp.close();
-        await pool.query("DELETE FROM users WHERE email = $1", [email]);
+        await pool.query(
+          "DELETE FROM transactions WHERE user_id IN (SELECT id FROM users WHERE email = ANY($1::text[]))",
+          [[email, secondEmail]],
+        );
+        await pool.query(
+          "DELETE FROM users WHERE email = ANY($1::text[])",
+          [[email, secondEmail]],
+        );
       }
     } finally {
       await pool.end();

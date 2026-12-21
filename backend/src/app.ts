@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
+import { registerAccountRoutes } from "./accounts/routes.js";
+import type { AccountRepository } from "./accounts/repository.js";
 import { registerAuthRoutes } from "./auth/routes.js";
 import type { AuthRepository } from "./auth/repository.js";
 import type { LogLevel } from "./config/env.js";
@@ -10,6 +12,7 @@ export type AppOptions = {
   frontendOrigin: string;
   checkDatabase: () => Promise<void>;
   authRepository?: AuthRepository;
+  accountRepository?: AccountRepository;
   sessionTtlSeconds?: number;
   secureCookies?: boolean;
   logLevel?: LogLevel;
@@ -66,12 +69,22 @@ export function buildApp(options: AppOptions): FastifyInstance {
   });
 
   if (options.authRepository) {
+    app.decorateRequest("authenticatedUser", null);
     void app.register(registerAuthRoutes, {
       repository: options.authRepository,
       frontendOrigin: options.frontendOrigin,
       sessionTtlSeconds: options.sessionTtlSeconds ?? 7 * 24 * 60 * 60,
       secureCookies: options.secureCookies ?? false,
       prefix: "/api/v1/auth",
+    });
+  }
+
+  if (options.authRepository && options.accountRepository) {
+    void app.register(registerAccountRoutes, {
+      authRepository: options.authRepository,
+      frontendOrigin: options.frontendOrigin,
+      repository: options.accountRepository,
+      prefix: "/api/v1",
     });
   }
 
