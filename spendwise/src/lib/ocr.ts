@@ -1,27 +1,7 @@
-import { api } from "./api";
-import type { AccountId, TransactionCategory } from "./data";
-
-/** Values suggested by the receipt reader. Nothing is saved until the user confirms in the drawer. */
-export type ReceiptSuggestion = {
-  title: string | null;
-  amount: number | null;
-  date: string | null; // YYYY-MM-DD
-  category: TransactionCategory | null;
-  account: AccountId | null;
-  note: string;
-  itemCount: number;
-  /** Things the reader wasn't sure about, in plain words. */
-  flags: string[];
-};
+import { ApiClientError, api } from "./api";
+import type { Transaction } from "./data";
 
 export type ReaderStatus = "ready" | "loading" | "error" | "offline";
-
-export async function scanReceipt(file: File): Promise<ReceiptSuggestion> {
-  const form = new FormData();
-  form.append("file", file);
-  const { suggestion } = await api<{ suggestion: ReceiptSuggestion }>("/api/receipts/scan", { form });
-  return suggestion;
-}
 
 export async function readerStatus(): Promise<ReaderStatus> {
   try {
@@ -29,4 +9,37 @@ export async function readerStatus(): Promise<ReaderStatus> {
   } catch {
     return "offline";
   }
+}
+
+export type ScanHandle = {
+  /** Resolves with the new draft transaction. Rejects with ApiClientError (status 422 = couldn't be read). */
+  result: Promise<Transaction>;
+  cancel: () => void;
+};
+
+/**
+ * Uploads a receipt photo and waits for the reader. Uses XMLHttpRequest so the upload percentage is real.
+ * `onUpload` gets 0-100 while the photo is being sent; after that the reader is working (no percentage exists).
+ */
+export function scanReceipt(file: File, onUpload: (percent: number) => void): ScanHandle {
+  const xhr = new XMLHttpRequest();
+  const result = new Promise<Transaction>((resolve, reject) => {
+    xhr.open("POST", "/api/receipts/scan");
+    xhr.withCredentials = true;
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (e) => e.lengthComputable && onUpload(Math.round((e.loaded / e.total) * 100));
+    xhr.upload.onload = () => onUpload(100); // small files may finish without a final progress event
+    xhr.onload = () => {
+      const body = (xhr.response ?? {}) as { transaction?: Transaction; error?: string; fields?: Record<string, string> };
+      if (xhr.status >= 200 && xhr.status < 300 && body.transaction) return resolve(body.transaction);
+      if (xhr.status === 401) window.location.href = "/login";
+      reject(new ApiClientError(body.error ?? "Couldn't read the receipt. Please try again.", xhr.status, body.fields));
+    };
+    xhr.onerror = () => reject(new ApiClientError("Can't reach the server. Check your connection and try again.", 0));
+    xhr.onabort = () => reject(new ApiClientError("Scan cancelled.", 499));
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+  return { result, cancel: () => xhr.abort() };
 }

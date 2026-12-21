@@ -11,6 +11,7 @@ export default function ConfirmDialog({
   body,
   confirmLabel,
   busy = false,
+  busyLabel = "Deleting…",
   onConfirm,
   onCancel,
 }: {
@@ -18,6 +19,7 @@ export default function ConfirmDialog({
   body: string;
   confirmLabel: string;
   busy?: boolean;
+  busyLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -81,7 +83,7 @@ export default function ConfirmDialog({
             disabled={busy}
             className="h-10 rounded-xl bg-red-600 text-sm font-semibold text-white transition hover:bg-red-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-red-200 disabled:bg-red-400"
           >
-            {busy ? "Deleting…" : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { MAX_RECEIPT_BYTES } from "@/server/config";
 import { ApiError, handle, requireUser } from "@/server/http";
-import { ocrHealth, runOcr, toSuggestion } from "@/server/ocr";
+import { ocrHealth, runOcr, toDraft } from "@/server/ocr";
 import { blockedFor, record } from "@/server/rateLimit";
-import { sniff } from "@/server/receipts";
+import { deleteReceiptFile, saveReceipt, sniff } from "@/server/receipts";
+import { createTransaction, getTransactionWithDetails, setReceipt, setReviewFlags } from "@/server/transactions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 130;
@@ -17,8 +18,9 @@ export const GET = handle(async () => {
 });
 
 /**
- * Reads a receipt photo with the OCR service and returns suggested values.
- * Nothing is saved: the user reviews the values in the Add transaction drawer first.
+ * Reads a receipt photo with the OCR service and saves the result as a DRAFT transaction
+ * ("needs review"): it keeps the photo, the line items and what the reader was unsure about,
+ * and it is not counted in balances, budgets or analytics until the user confirms it.
  */
 export const POST = handle(async (req) => {
   const user = await requireUser(); // the OCR service itself has no login, so only logged-in users may reach it
@@ -49,5 +51,19 @@ export const POST = handle(async (req) => {
 
   record(key, HOUR);
   const ocr = await runOcr(bytes, type.mime, `receipt.${type.ext}`); // our own file name, never the user's
-  return NextResponse.json({ suggestion: toSuggestion(ocr) });
+  const draft = toDraft(ocr); // throws 422 if nothing usable was read: nothing is saved
+
+  // "Cancel scan": if the browser gave up while we were waiting, don't create anything.
+  if (req.signal.aborted) throw new ApiError(499, "Scan cancelled.");
+
+  const saved = await saveReceipt(user.id, file);
+  try {
+    const t = createTransaction(user.id, draft.fields, draft.details);
+    setReceipt(user.id, t.id, saved);
+    setReviewFlags(user.id, t.id, draft.flags);
+    return NextResponse.json({ transaction: getTransactionWithDetails(user.id, t.id) }, { status: 201 });
+  } catch (err) {
+    deleteReceiptFile(user.id, saved.file); // don't leave an orphan photo behind
+    throw err;
+  }
 });

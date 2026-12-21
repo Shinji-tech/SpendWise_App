@@ -2,7 +2,7 @@ import { getDb } from "./db";
 import { newId } from "./security";
 import { receiptExists, type SavedReceipt } from "./receipts";
 import type { TransactionFields } from "./validation";
-import type { LineItem, ReceiptDetails, Transaction } from "@/lib/data";
+import type { LineItem, ReceiptDetails, ReviewFlag, Transaction } from "@/lib/data";
 
 type Row = {
   id: string;
@@ -118,6 +118,15 @@ export function getTransactionWithDetails(userId: string, id: string): Transacti
          FROM transaction_items WHERE transaction_id = ? AND user_id = ? ORDER BY position`,
     )
     .all(id, userId) as LineItem[];
+  const flagsRow = db.prepare("SELECT review_flags AS f FROM transactions WHERE id = ? AND user_id = ?").get(id, userId) as { f: string | null };
+  if (flagsRow.f && t.status !== "confirmed") {
+    try {
+      const parsed = JSON.parse(flagsRow.f);
+      if (Array.isArray(parsed)) t.reviewFlags = parsed as ReviewFlag[];
+    } catch {
+      /* ignore damaged flags */
+    }
+  }
   const has = items.length || d.merchant_address || d.receipt_time || d.receipt_number || d.subtotal !== null || d.tax !== null || d.discount !== null;
   if (has) {
     t.details = {
@@ -133,15 +142,48 @@ export function getTransactionWithDetails(userId: string, id: string): Transacti
   return t;
 }
 
-export function updateTransaction(userId: string, id: string, f: TransactionFields): Transaction | null {
-  const res = getDb()
-    .prepare(
-      `UPDATE transactions
-          SET type = ?, title = ?, note = ?, amount = ?, date = ?, category = ?, account = ?, status = ?, updated_at = ?
-        WHERE id = ? AND user_id = ?`,
-    )
-    .run(f.type, f.title, f.note, f.amount, f.date, f.category, f.account, f.status, Date.now(), id, userId);
-  return res.changes ? getTransaction(userId, id) : null;
+/** Replaces what the receipt printed (columns + line items). Runs inside the caller's DB transaction. */
+function writeDetails(userId: string, id: string, d: ReceiptDetails) {
+  const db = getDb();
+  db.prepare(
+    `UPDATE transactions
+        SET merchant_address = ?, receipt_time = ?, receipt_number = ?, subtotal = ?, tax = ?, discount = ?
+      WHERE id = ? AND user_id = ?`,
+  ).run(d.address, d.time, d.number, d.subtotal, d.tax, d.discount, id, userId);
+  db.prepare("DELETE FROM transaction_items WHERE transaction_id = ? AND user_id = ?").run(id, userId);
+  insertItems(userId, id, d.items);
+}
+
+export function updateTransaction(
+  userId: string,
+  id: string,
+  f: TransactionFields,
+  details?: ReceiptDetails,
+): Transaction | null {
+  const db = getDb();
+  const changed = db.transaction(() => {
+    const res = db
+      .prepare(
+        `UPDATE transactions
+            SET type = ?, title = ?, note = ?, amount = ?, date = ?, category = ?, account = ?, status = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?`,
+      )
+      .run(f.type, f.title, f.note, f.amount, f.date, f.category, f.account, f.status, Date.now(), id, userId);
+    if (!res.changes) return false;
+    if (details) writeDetails(userId, id, details);
+    // Once a draft is confirmed, the reader's doubts no longer apply.
+    if (f.status === "confirmed") {
+      db.prepare("UPDATE transactions SET review_flags = NULL WHERE id = ? AND user_id = ?").run(id, userId);
+    }
+    return true;
+  })();
+  return changed ? getTransaction(userId, id) : null;
+}
+
+export function setReviewFlags(userId: string, id: string, flags: ReviewFlag[]) {
+  getDb()
+    .prepare("UPDATE transactions SET review_flags = ? WHERE id = ? AND user_id = ?")
+    .run(flags.length ? JSON.stringify(flags) : null, id, userId);
 }
 
 /** Deletes the row and returns its stored receipt file name so the caller can remove the file. */

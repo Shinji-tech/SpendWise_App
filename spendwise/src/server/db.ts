@@ -75,6 +75,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_items_transaction ON transaction_items(transaction_id);
   `,
+
+  /* 3 — what the receipt reader was unsure about (JSON list), kept on drafts until they are confirmed */ `
+  ALTER TABLE transactions ADD COLUMN review_flags TEXT;
+  `,
 ];
 
 function migrate(db: Database.Database) {
