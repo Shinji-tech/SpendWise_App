@@ -5,6 +5,7 @@ import { createPool } from "./db/pool.js";
 import { createPostgresAuthRepository } from "./auth/repository.js";
 import { createPostgresAccountRepository } from "./accounts/repository.js";
 import { createPostgresTransactionRepository } from "./transactions/repository.js";
+import { createPostgresDashboardRepository } from "./dashboard/repository.js";
 
 const config = loadConfig();
 const pool = createPool(config.databaseUrl);
@@ -13,6 +14,7 @@ const app = buildApp({
   authRepository: createPostgresAuthRepository(pool),
   accountRepository: createPostgresAccountRepository(pool),
   transactionRepository: createPostgresTransactionRepository(pool),
+  dashboardRepository: createPostgresDashboardRepository(pool),
   sessionTtlSeconds: config.sessionTtlSeconds,
   secureCookies: config.secureCookies,
   logLevel: config.logLevel,

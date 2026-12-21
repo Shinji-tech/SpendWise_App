@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { requireAuthentication, requireFrontendOrigin } from "../auth/routes.js";
 import type { AuthRepository } from "../auth/repository.js";
+import { isCalendarDate } from "../utils/date.js";
 import {
   InvalidAccountReferenceError,
   InvalidCategoryReferenceError,
@@ -204,31 +205,6 @@ function sendError(
   });
 }
 
-function isValidDate(value: string): boolean {
-  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (year < 1 || month < 1 || month > 12) return false;
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const daysInMonth = [
-    31,
-    leapYear ? 29 : 28,
-    31,
-    30,
-    31,
-    30,
-    31,
-    31,
-    30,
-    31,
-    30,
-    31,
-  ];
-  return day >= 1 && day <= daysInMonth[month - 1]!;
-}
-
 function toPositiveInteger(value: string | undefined, fallback: number): number {
   return value === undefined ? fallback : Number(value);
 }
@@ -282,8 +258,8 @@ export async function registerTransactionRoutes(
         );
       }
       if (
-        (request.query.from && !isValidDate(request.query.from)) ||
-        (request.query.to && !isValidDate(request.query.to))
+        (request.query.from && !isCalendarDate(request.query.from)) ||
+        (request.query.to && !isCalendarDate(request.query.to))
       ) {
         return sendError(reply, request, 400, "INVALID_DATE", "A date filter is invalid.");
       }
@@ -363,7 +339,7 @@ export async function registerTransactionRoutes(
       },
     },
     async (request, reply) => {
-      if (!isValidDate(request.body.transactionDate)) {
+      if (!isCalendarDate(request.body.transactionDate)) {
         return sendError(reply, request, 400, "INVALID_DATE", "The transaction date is invalid.");
       }
       try {
@@ -403,7 +379,7 @@ export async function registerTransactionRoutes(
     async (request, reply) => {
       if (
         request.body.transactionDate !== undefined &&
-        !isValidDate(request.body.transactionDate)
+        !isCalendarDate(request.body.transactionDate)
       ) {
         return sendError(reply, request, 400, "INVALID_DATE", "The transaction date is invalid.");
       }

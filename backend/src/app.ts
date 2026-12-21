@@ -9,6 +9,8 @@ import type { AuthRepository } from "./auth/repository.js";
 import type { LogLevel } from "./config/env.js";
 import { registerTransactionRoutes } from "./transactions/routes.js";
 import type { TransactionRepository } from "./transactions/repository.js";
+import { registerDashboardRoutes } from "./dashboard/routes.js";
+import type { DashboardRepository } from "./dashboard/repository.js";
 
 export type AppOptions = {
   frontendOrigin: string;
@@ -16,6 +18,7 @@ export type AppOptions = {
   authRepository?: AuthRepository;
   accountRepository?: AccountRepository;
   transactionRepository?: TransactionRepository;
+  dashboardRepository?: DashboardRepository;
   sessionTtlSeconds?: number;
   secureCookies?: boolean;
   logLevel?: LogLevel;
@@ -96,6 +99,14 @@ export function buildApp(options: AppOptions): FastifyInstance {
       authRepository: options.authRepository,
       frontendOrigin: options.frontendOrigin,
       repository: options.transactionRepository,
+      prefix: "/api/v1",
+    });
+  }
+
+  if (options.authRepository && options.dashboardRepository) {
+    void app.register(registerDashboardRoutes, {
+      authRepository: options.authRepository,
+      repository: options.dashboardRepository,
       prefix: "/api/v1",
     });
   }

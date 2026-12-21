@@ -124,17 +124,82 @@ Content-Type: application/json
 
 DELETE sets `deleted_at` and returns `204 No Content`; repeating DELETE for the same owned transaction also returns 204. Deleted rows remain stored for history but are excluded from lists and return 404 from GET/PATCH. Missing and non-owned transaction IDs both return 404. Errors use the common `{ "error": { "code": "...", "message": "...", "requestId": "..." } }` response; invalid request/reference data returns 400.
 
+## Dashboard summary
+
+`GET /api/v1/dashboard/summary` requires an authenticated session cookie. It accepts optional `from` and `to` query parameters in `YYYY-MM-DD` format. Each omitted boundary defaults to the current calendar month's first or last day in the authenticated user's timezone; if both are omitted, the full current month is selected. Invalid dates and reversed ranges return 400.
+
+The date range applies to the overview, daily trends, expense categories, and recent transactions. `accountBalanceMinor` is an all-time balance across active (non-archived) accounts: opening balance plus confirmed income minus confirmed expenses. Archived accounts are excluded from this balance, but their transactions remain part of historical date-range totals and lists. Only `confirmed` transactions affect totals, trends, category breakdowns, and account balances; `needs_review` and `processing` transactions are excluded from those calculations. Recent transactions include every status, include the status field, exclude soft-deleted rows, and are limited to the ten most recent in the selected range.
+
+Aggregated minor-unit amounts are decimal integer strings to preserve exact PostgreSQL sums without floating-point rounding. Recent transaction `amountMinor` values remain safe integers, matching the transactions API.
+
+Example:
+
+```http
+GET /api/v1/dashboard/summary?from=2025-03-01&to=2025-03-31
+Cookie: spendwise_session=<session-token>
+```
+
+```json
+{
+  "data": {
+    "range": {
+      "from": "2025-03-01",
+      "to": "2025-03-31",
+      "timezone": "Asia/Ho_Chi_Minh"
+    },
+    "currency": "VND",
+    "overview": {
+      "incomeMinor": "2000000",
+      "expenseMinor": "700000",
+      "netMinor": "1300000"
+    },
+    "accountBalanceMinor": "51300000",
+    "trends": [
+      {
+        "date": "2025-03-20",
+        "incomeMinor": "2000000",
+        "expenseMinor": "700000"
+      }
+    ],
+    "expenseCategories": [
+      {
+        "categoryId": "food",
+        "name": "Food & drinks",
+        "amountMinor": "700000"
+      }
+    ],
+    "recentTransactions": [
+      {
+        "id": "09bc5670-ff91-4bc8-99d1-1b9f3857768a",
+        "accountId": "8cb221e4-7024-41c4-a8e3-dc30ff99f4c2",
+        "accountName": "Daily cash",
+        "categoryId": "food",
+        "categoryName": "Food & drinks",
+        "type": "expense",
+        "title": "Lunch",
+        "note": "",
+        "amountMinor": 700000,
+        "currency": "VND",
+        "transactionDate": "2025-03-20",
+        "status": "confirmed",
+        "createdAt": "2025-03-20T12:00:00.000Z"
+      }
+    ]
+  }
+}
+```
+
 ## Tests and production build
 
 ```powershell
-npm test
 $env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@127.0.0.1:5432/spendwise_test"
+npm test
 npm run test:db
 npm run typecheck
 npm run build
 npm start
 ```
 
-`TEST_DATABASE_URL` must point to a dedicated database whose name ends in `_test`. The database integration test applies/rechecks migrations and exercises auth, account ownership, transaction creation, filtering, updates, soft deletion, and preservation of transaction history when accounts are archived.
+`TEST_DATABASE_URL` must point to a dedicated database whose name ends in `_test`. The database integration test applies/rechecks migrations and exercises auth, account ownership, transaction creation, filtering, updates, soft deletion, dashboard totals/trends/balances/status handling, and preservation of transaction history when accounts are archived.
 
 Authentication rate limits are stored in memory per process. Use a shared rate-limit store before deploying multiple API instances.

@@ -11,8 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test src/app.test.ts src/auth/auth.test.ts src/accounts/accounts.test.ts src/transactions/transactions.test.ts src/config/env.test.ts src/db/migrations.integration.test.ts",
-    "test:db": "tsx --test src/db/migrations.integration.test.ts",
+    "test": "tsx --test src/app.test.ts src/auth/auth.test.ts src/accounts/accounts.test.ts src/transactions/transactions.test.ts src/dashboard/dashboard.test.ts src/config/env.test.ts src/db/migrations.integration.test.ts",
+    "test:db": "node -e \"if (!process.env.TEST_DATABASE_URL) { console.error('Set TEST_DATABASE_URL to a dedicated database ending in _test.'); process.exit(1); }\" && tsx --test src/db/migrations.integration.test.ts",
     "db:migrate": "tsx src/cli/migrate.ts",
     "db:seed": "tsx src/cli/seed.ts"
   },

@@ -6,6 +6,8 @@ import { buildApp } from "../app.js";
 import { createPostgresAccountRepository } from "../accounts/repository.js";
 import { createPostgresAuthRepository } from "../auth/repository.js";
 import { createPostgresTransactionRepository } from "../transactions/repository.js";
+import { createPostgresDashboardRepository } from "../dashboard/repository.js";
+import { getCurrentMonthRange } from "../dashboard/routes.js";
 import { runMigrations } from "./migrate.js";
 import { seedCategories } from "./seed.js";
 
@@ -86,6 +88,7 @@ test(
         authRepository: createPostgresAuthRepository(pool),
         accountRepository: createPostgresAccountRepository(pool),
         transactionRepository: createPostgresTransactionRepository(pool),
+        dashboardRepository: createPostgresDashboardRepository(pool),
         sessionTtlSeconds: 7 * 24 * 60 * 60,
         loggerEnabled: false,
         checkDatabase: async () => {
@@ -382,6 +385,222 @@ test(
         });
         assert.deepEqual(activeAccounts.json(), { data: { accounts: [] } });
 
+        const dashboardAccountResponse = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/accounts",
+          headers: { ...headers, cookie: `spendwise_session=${token}` },
+          payload: { name: "Dashboard active", type: "bank", openingBalanceMinor: 50_000 },
+        });
+        assert.equal(dashboardAccountResponse.statusCode, 201);
+        const dashboardAccountId = dashboardAccountResponse.json().data.account.id as string;
+        const createDashboardTransaction = (payload: Record<string, unknown>, cookie = token) =>
+          authApp.inject({
+            method: "POST",
+            url: "/api/v1/transactions",
+            headers: { ...headers, cookie: `spendwise_session=${cookie}` },
+            payload,
+          });
+        const dashboardExpense = await createDashboardTransaction({
+          accountId: dashboardAccountId,
+          categoryId: "other",
+          type: "expense",
+          title: "Dashboard expense",
+          amountMinor: 200,
+          transactionDate: "2025-03-22",
+        });
+        const dashboardIncome = await createDashboardTransaction({
+          accountId: dashboardAccountId,
+          categoryId: "income",
+          type: "income",
+          title: "Dashboard income",
+          amountMinor: 1500,
+          transactionDate: "2025-03-22",
+        });
+        assert.equal(dashboardExpense.statusCode, 201);
+        assert.equal(dashboardIncome.statusCode, 201);
+
+        await pool.query("UPDATE transactions SET status = 'needs_review' WHERE user_id = $1 AND id = $2", [
+          userId,
+          secondTransactionId,
+        ]);
+        const processingIds: string[] = [];
+        for (let day = 1; day <= 12; day += 1) {
+          const id = randomUUID();
+          processingIds.push(id);
+          await pool.query(
+            `INSERT INTO transactions
+               (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id, status)
+             VALUES ($1, $2, $3, 'expense', 'Pending entry', '', 1, 'VND', $4::date, 'other', 'processing')`,
+            [userId, id, dashboardAccountId, `2025-03-${String(day).padStart(2, "0")}`],
+          );
+        }
+        const latestProcessingId = randomUUID();
+        processingIds.push(latestProcessingId);
+        await pool.query(
+          `INSERT INTO transactions
+             (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id, status)
+           VALUES ($1, $2, $3, 'expense', 'Pending latest', '', 10000, 'VND', '2025-03-25', 'other', 'processing')`,
+          [userId, latestProcessingId, dashboardAccountId],
+        );
+
+        const deletedDashboardTransaction = await createDashboardTransaction({
+          accountId: dashboardAccountId,
+          categoryId: "other",
+          type: "expense",
+          title: "Deleted dashboard expense",
+          amountMinor: 7000,
+          transactionDate: "2025-03-23",
+        });
+        assert.equal(deletedDashboardTransaction.statusCode, 201);
+        const deletedDashboardId =
+          deletedDashboardTransaction.json().data.transaction.id as string;
+        const hideDashboardTransaction = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/transactions/${deletedDashboardId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(hideDashboardTransaction.statusCode, 204);
+
+        const archivedBalanceAccountResponse = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/accounts",
+          headers: { ...headers, cookie: `spendwise_session=${token}` },
+          payload: { name: "Archived dashboard", type: "cash", openingBalanceMinor: 20_000 },
+        });
+        assert.equal(archivedBalanceAccountResponse.statusCode, 201);
+        const archivedBalanceAccountId =
+          archivedBalanceAccountResponse.json().data.account.id as string;
+        const archivedIncome = await createDashboardTransaction({
+          accountId: archivedBalanceAccountId,
+          categoryId: "income",
+          type: "income",
+          title: "Archived account income",
+          amountMinor: 500,
+          transactionDate: "2025-03-24",
+        });
+        assert.equal(archivedIncome.statusCode, 201);
+        const archivedBalance = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/accounts/${archivedBalanceAccountId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(archivedBalance.statusCode, 200);
+        await pool.query(
+          `INSERT INTO transactions
+             (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id)
+           VALUES
+             ($1, $2, $3, 'income', 'Prior active income', '', 1000, 'VND', '2025-02-28', 'income'),
+             ($1, $4, $5, 'income', 'Prior archived income', '', 90000, 'VND', '2025-02-28', 'income')`,
+          [
+            userId,
+            randomUUID(),
+            dashboardAccountId,
+            randomUUID(),
+            archivedBalanceAccountId,
+          ],
+        );
+
+        const emptyDashboard = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/dashboard/summary",
+          headers: { cookie: `spendwise_session=${secondToken}` },
+        });
+        assert.equal(emptyDashboard.statusCode, 200);
+        const currentMonth = getCurrentMonthRange("Asia/Ho_Chi_Minh");
+        assert.deepEqual(emptyDashboard.json().data.range, {
+          ...currentMonth,
+          timezone: "Asia/Ho_Chi_Minh",
+        });
+        assert.deepEqual(emptyDashboard.json().data.overview, {
+          incomeMinor: "0",
+          expenseMinor: "0",
+          netMinor: "0",
+        });
+        assert.equal(emptyDashboard.json().data.accountBalanceMinor, "0");
+        assert.deepEqual(emptyDashboard.json().data.trends, []);
+        assert.deepEqual(emptyDashboard.json().data.expenseCategories, []);
+        assert.deepEqual(emptyDashboard.json().data.recentTransactions, []);
+
+        const dashboardOtherUserTransaction = await createDashboardTransaction(
+          {
+            accountId: secondUserAccountId,
+            categoryId: "income",
+            type: "income",
+            title: "Other user's income",
+            amountMinor: 900_000,
+            transactionDate: "2025-03-23",
+          },
+          secondToken,
+        );
+        assert.equal(dashboardOtherUserTransaction.statusCode, 201);
+        const otherUserTransactionId =
+          dashboardOtherUserTransaction.json().data.transaction.id as string;
+
+        const dashboard = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/dashboard/summary?from=2025-03-01&to=2025-03-31",
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(dashboard.statusCode, 200);
+        assert.deepEqual(dashboard.json().data.overview, {
+          incomeMinor: "2000",
+          expenseMinor: "700",
+          netMinor: "1300",
+        });
+        assert.equal(dashboard.json().data.currency, "VND");
+        assert.equal(dashboard.json().data.accountBalanceMinor, "52300");
+        assert.deepEqual(
+          dashboard.json().data.trends.map(
+            (trend: { date: string; incomeMinor: string; expenseMinor: string }) => trend,
+          ),
+          [
+            { date: "2025-03-21", incomeMinor: "0", expenseMinor: "500" },
+            { date: "2025-03-22", incomeMinor: "1500", expenseMinor: "200" },
+            { date: "2025-03-24", incomeMinor: "500", expenseMinor: "0" },
+          ],
+        );
+        assert.deepEqual(dashboard.json().data.expenseCategories, [
+          { categoryId: "other", name: "Other", amountMinor: "700" },
+        ]);
+        const recentTransactions = dashboard.json().data.recentTransactions;
+        assert.equal(recentTransactions.length, 10);
+        assert.equal(recentTransactions[0].id, latestProcessingId);
+        assert.deepEqual(
+          recentTransactions.map((transaction: { transactionDate: string }) =>
+            transaction.transactionDate,
+          ),
+          [...recentTransactions]
+            .map((transaction: { transactionDate: string }) => transaction.transactionDate)
+            .sort()
+            .reverse(),
+        );
+        assert.ok(
+          recentTransactions.some(
+            (transaction: { id: string; status: string }) =>
+              transaction.id === secondTransactionId && transaction.status === "needs_review",
+          ),
+        );
+        assert.ok(
+          recentTransactions.some(
+            (transaction: { accountId: string; accountName: string }) =>
+              transaction.accountId === archivedBalanceAccountId &&
+              transaction.accountName === "Archived dashboard",
+          ),
+        );
+        assert.ok(
+          recentTransactions.some(
+            (transaction: { id: string; status: string }) =>
+              processingIds.includes(transaction.id) && transaction.status === "processing",
+          ),
+        );
+        assert.ok(
+          recentTransactions.every(
+            (transaction: { id: string }) =>
+              transaction.id !== deletedDashboardId &&
+              transaction.id !== otherUserTransactionId,
+          ),
+        );
+
         const archivedAccountUpdate = await authApp.inject({
           method: "PATCH",
           url: `/api/v1/transactions/${secondTransactionId}`,
@@ -427,7 +646,14 @@ test(
           url: "/api/v1/transactions",
           headers: { cookie: `spendwise_session=${token}` },
         });
-        assert.equal(remainingTransactions.json().data.pagination.total, 1);
+        const activeTransactionCount = await pool.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM transactions WHERE user_id = $1 AND deleted_at IS NULL",
+          [userId],
+        );
+        assert.equal(
+          remainingTransactions.json().data.pagination.total,
+          Number(activeTransactionCount.rows[0]?.count),
+        );
 
         const logout = await authApp.inject({
           method: "POST",
