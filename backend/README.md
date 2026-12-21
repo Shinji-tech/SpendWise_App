@@ -64,6 +64,66 @@ Successful create, read, and update responses use `{ "data": { "account": { ... 
 
 DELETE archives rather than physically deleting, whether or not transactions currently exist. The applied schema stores `archived_at`; transactions reference accounts without a cascading delete. Archiving preserves transaction history, removes the account from the active list, and leaves it retrievable by its owner. Archived accounts cannot be patched.
 
+## Transactions API
+
+All transaction routes require a valid session cookie. `POST`, `PATCH`, and `DELETE` also require the exact configured `Origin`.
+
+| Method | Path | Behavior |
+|---|---|---|
+| `GET` | `/api/v1/transactions` | List this user's active transactions. |
+| `GET` | `/api/v1/transactions/:id` | Get an active owned transaction by UUID. |
+| `POST` | `/api/v1/transactions` | Create a transaction. |
+| `PATCH` | `/api/v1/transactions/:id` | Update supported fields on an active owned transaction. |
+| `DELETE` | `/api/v1/transactions/:id` | Soft-delete an owned transaction. |
+
+List query parameters are `page` (default `1`), `limit` (default `20`, maximum `100`), `type` (`income` or `expense`), `accountId` (UUID), `categoryId`, and inclusive `from`/`to` dates (`YYYY-MM-DD`). Results are stably ordered by transaction date, creation time, then ID, all descending. The response includes `{ "data": { "transactions": [...], "pagination": { "page": 1, "limit": 20, "total": 0, "totalPages": 0 } } }`.
+
+Create and update accept `accountId`, `categoryId`, `type`, `title`, `note`, `amountMinor`, and `transactionDate`. Create requires all except `note`; update accepts one or more of these fields. `title` is the transaction description stored in the schema's `title` column. Amounts must be positive safe integers in VND; dates must be valid calendar dates. Accounts must belong to the session user and be active. Categories must be active and compatible with the income/expense type. Currency is always VND; ownership, status, receipt references, and idempotency keys are not client-writable.
+
+Example request and response:
+
+```http
+POST /api/v1/transactions
+Origin: http://localhost:3000
+Cookie: spendwise_session=<session-token>
+Content-Type: application/json
+```
+
+```json
+{
+  "accountId": "8cb221e4-7024-41c4-a8e3-dc30ff99f4c2",
+  "categoryId": "food",
+  "type": "expense",
+  "title": "Lunch",
+  "note": "Team meal",
+  "amountMinor": 125000,
+  "transactionDate": "2025-03-20"
+}
+```
+
+```json
+{
+  "data": {
+    "transaction": {
+      "id": "09bc5670-ff91-4bc8-99d1-1b9f3857768a",
+      "accountId": "8cb221e4-7024-41c4-a8e3-dc30ff99f4c2",
+      "categoryId": "food",
+      "type": "expense",
+      "title": "Lunch",
+      "note": "Team meal",
+      "amountMinor": 125000,
+      "currency": "VND",
+      "transactionDate": "2025-03-20",
+      "status": "confirmed",
+      "createdAt": "2025-03-20T12:00:00.000Z",
+      "updatedAt": "2025-03-20T12:00:00.000Z"
+    }
+  }
+}
+```
+
+DELETE sets `deleted_at` and returns `204 No Content`; repeating DELETE for the same owned transaction also returns 204. Deleted rows remain stored for history but are excluded from lists and return 404 from GET/PATCH. Missing and non-owned transaction IDs both return 404. Errors use the common `{ "error": { "code": "...", "message": "...", "requestId": "..." } }` response; invalid request/reference data returns 400.
+
 ## Tests and production build
 
 ```powershell
@@ -75,6 +135,6 @@ npm run build
 npm start
 ```
 
-`TEST_DATABASE_URL` must point to a dedicated database whose name ends in `_test`. The database integration test applies/rechecks migrations and exercises auth, concurrent registration, account ownership, concurrent partial updates, and transaction-preserving archive behavior.
+`TEST_DATABASE_URL` must point to a dedicated database whose name ends in `_test`. The database integration test applies/rechecks migrations and exercises auth, account ownership, transaction creation, filtering, updates, soft deletion, and preservation of transaction history when accounts are archived.
 
 Authentication rate limits are stored in memory per process. Use a shared rate-limit store before deploying multiple API instances.

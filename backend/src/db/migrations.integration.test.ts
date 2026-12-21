@@ -5,6 +5,7 @@ import test from "node:test";
 import { buildApp } from "../app.js";
 import { createPostgresAccountRepository } from "../accounts/repository.js";
 import { createPostgresAuthRepository } from "../auth/repository.js";
+import { createPostgresTransactionRepository } from "../transactions/repository.js";
 import { runMigrations } from "./migrate.js";
 import { seedCategories } from "./seed.js";
 
@@ -26,11 +27,21 @@ test(
       );
       if (before.rows.length === 0) {
         const applied = await runMigrations(pool);
-        assert.deepEqual(applied, ["001_initial_schema.sql", "002_seed_categories.sql"]);
+        assert.deepEqual(applied, [
+          "001_initial_schema.sql",
+          "002_seed_categories.sql",
+          "003_transaction_soft_delete.sql",
+        ]);
       } else {
         assert.ok(
           before.rows.some((table) => table.tablename === "schema_migrations"),
           "A non-empty integration database must already be managed by this migration runner.",
+        );
+        const applied = await runMigrations(pool);
+        assert.ok(
+          applied.length === 0 ||
+            (applied.length === 1 && applied[0] === "003_transaction_soft_delete.sql"),
+          "Only the new transaction migration may be applied to an existing test database.",
         );
       }
       assert.deepEqual(await runMigrations(pool), []);
@@ -74,6 +85,7 @@ test(
         frontendOrigin: "http://localhost:3000",
         authRepository: createPostgresAuthRepository(pool),
         accountRepository: createPostgresAccountRepository(pool),
+        transactionRepository: createPostgresTransactionRepository(pool),
         sessionTtlSeconds: 7 * 24 * 60 * 60,
         loggerEnabled: false,
         checkDatabase: async () => {
@@ -235,13 +247,113 @@ test(
         assert.equal(updatedAccount.json().data.account.type, "wallet");
         assert.equal(updatedAccount.json().data.account.openingBalanceMinor, 75_000);
 
-        const transactionId = randomUUID();
-        await pool.query(
-          `INSERT INTO transactions
-             (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id)
-           VALUES ($1, $2, $3, 'expense', 'Account archive test', '', 125, 'VND', CURRENT_DATE, 'other')`,
-          [userId, transactionId, accountId],
+        const secondUserAccountResponse = await authApp.inject({
+          method: "POST",
+          url: "/api/v1/accounts",
+          headers: { ...headers, cookie: `spendwise_session=${secondToken}` },
+          payload: { name: "Other user's cash", type: "cash" },
+        });
+        assert.equal(secondUserAccountResponse.statusCode, 201);
+        const secondUserAccountId = secondUserAccountResponse.json().data.account.id as string;
+        const transactionHeaders = { ...headers, cookie: `spendwise_session=${token}` };
+        const createTransaction = (payload: Record<string, unknown>) =>
+          authApp.inject({
+            method: "POST",
+            url: "/api/v1/transactions",
+            headers: transactionHeaders,
+            payload,
+          });
+        const transactionPayload = {
+          accountId,
+          categoryId: "other",
+          type: "expense",
+          title: "Lunch",
+          amountMinor: 125,
+          transactionDate: "2025-03-19",
+        };
+        const createdTransaction = await createTransaction(transactionPayload);
+        const secondTransaction = await createTransaction({
+          ...transactionPayload,
+          title: "Bus fare",
+          amountMinor: 250,
+          transactionDate: "2025-03-20",
+        });
+        assert.equal(createdTransaction.statusCode, 201);
+        assert.equal(createdTransaction.json().data.transaction.currency, "VND");
+        assert.equal(secondTransaction.statusCode, 201);
+        const transactionId = createdTransaction.json().data.transaction.id as string;
+        const secondTransactionId = secondTransaction.json().data.transaction.id as string;
+
+        const fetchedTransaction = await authApp.inject({
+          method: "GET",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(fetchedTransaction.statusCode, 200);
+        assert.equal(fetchedTransaction.json().data.transaction.id, transactionId);
+        const otherUserTransaction = await authApp.inject({
+          method: "GET",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { cookie: `spendwise_session=${secondToken}` },
+        });
+        assert.equal(otherUserTransaction.statusCode, 404);
+        const foreignAccountTransaction = await createTransaction({
+          ...transactionPayload,
+          accountId: secondUserAccountId,
+        });
+        assert.equal(foreignAccountTransaction.statusCode, 400);
+        assert.equal(foreignAccountTransaction.json().error.code, "INVALID_ACCOUNT");
+        const incompatibleCategory = await createTransaction({
+          ...transactionPayload,
+          categoryId: "income",
+        });
+        assert.equal(incompatibleCategory.statusCode, 400);
+        assert.equal(incompatibleCategory.json().error.code, "INVALID_CATEGORY");
+
+        await assert.rejects(
+          pool.query(
+            `INSERT INTO transactions
+               (user_id, id, account_id, type, title, note, amount_minor, currency, transaction_date, category_id)
+             VALUES ($1, $2, $3, 'expense', 'Foreign account', '', 125, 'VND', CURRENT_DATE, 'other')`,
+            [userId, randomUUID(), secondUserAccountId],
+          ),
+          (error: unknown) =>
+            error instanceof Error &&
+            "code" in error &&
+            error.code === "23503",
         );
+
+        const patchedTransaction = await authApp.inject({
+          method: "PATCH",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: transactionHeaders,
+          payload: {
+            title: "Updated lunch",
+            note: "integration update",
+            amountMinor: 500,
+            transactionDate: "2025-03-21",
+          },
+        });
+        assert.equal(patchedTransaction.statusCode, 200);
+        assert.equal(patchedTransaction.json().data.transaction.amountMinor, 500);
+        const foreignUpdate = await authApp.inject({
+          method: "PATCH",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { ...headers, cookie: `spendwise_session=${secondToken}` },
+          payload: { title: "Unauthorized update" },
+        });
+        assert.equal(foreignUpdate.statusCode, 404);
+
+        const transactionPage = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/transactions?page=2&limit=1&type=expense&categoryId=other&from=2025-03-01&to=2025-03-31",
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(transactionPage.statusCode, 200);
+        assert.equal(transactionPage.json().data.pagination.total, 2);
+        assert.equal(transactionPage.json().data.transactions[0].id, secondTransactionId);
+        assert.equal(transactionPage.json().data.pagination.totalPages, 2);
+
         const archive = await authApp.inject({
           method: "DELETE",
           url: `/api/v1/accounts/${accountId}`,
@@ -255,17 +367,67 @@ test(
         });
         assert.equal(ownerArchive.statusCode, 200);
         assert.ok(ownerArchive.json().data.account.archivedAt);
+        const inactiveAccountTransaction = await createTransaction(transactionPayload);
+        assert.equal(inactiveAccountTransaction.statusCode, 400);
+        assert.equal(inactiveAccountTransaction.json().error.code, "INVALID_ACCOUNT");
         const retainedTransaction = await pool.query<{ count: string }>(
           "SELECT count(*)::text AS count FROM transactions WHERE user_id = $1 AND account_id = $2",
           [userId, accountId],
         );
-        assert.equal(retainedTransaction.rows[0]?.count, "1");
+        assert.equal(retainedTransaction.rows[0]?.count, "2");
         const activeAccounts = await authApp.inject({
           method: "GET",
           url: "/api/v1/accounts",
           headers: { cookie: `spendwise_session=${token}` },
         });
         assert.deepEqual(activeAccounts.json(), { data: { accounts: [] } });
+
+        const archivedAccountUpdate = await authApp.inject({
+          method: "PATCH",
+          url: `/api/v1/transactions/${secondTransactionId}`,
+          headers: transactionHeaders,
+          payload: { accountId },
+        });
+        assert.equal(archivedAccountUpdate.statusCode, 400);
+        assert.equal(archivedAccountUpdate.json().error.code, "INVALID_ACCOUNT");
+
+        const archivedTransactionEdit = await authApp.inject({
+          method: "PATCH",
+          url: `/api/v1/transactions/${secondTransactionId}`,
+          headers: transactionHeaders,
+          payload: { title: "Historical transaction" },
+        });
+        assert.equal(archivedTransactionEdit.statusCode, 200);
+
+        const deletedTransaction = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(deletedTransaction.statusCode, 204);
+        const repeatedDelete = await authApp.inject({
+          method: "DELETE",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { origin: "http://localhost:3000", cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(repeatedDelete.statusCode, 204);
+        const hiddenDeletedTransaction = await authApp.inject({
+          method: "GET",
+          url: `/api/v1/transactions/${transactionId}`,
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(hiddenDeletedTransaction.statusCode, 404);
+        const deletedRow = await pool.query<{ deleted_at: Date | null }>(
+          "SELECT deleted_at FROM transactions WHERE user_id = $1 AND id = $2",
+          [userId, transactionId],
+        );
+        assert.ok(deletedRow.rows[0]?.deleted_at);
+        const remainingTransactions = await authApp.inject({
+          method: "GET",
+          url: "/api/v1/transactions",
+          headers: { cookie: `spendwise_session=${token}` },
+        });
+        assert.equal(remainingTransactions.json().data.pagination.total, 1);
 
         const logout = await authApp.inject({
           method: "POST",
