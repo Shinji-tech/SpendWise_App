@@ -17,7 +17,7 @@ const config: Config = {
           800: "#065f46",
           900: "#064e3b",
         },
-        // Dashboard accent (green, per the dashboard design). To make the whole
+        // Dashboard accent (blue, per the dashboard design). To make the whole
         // dashboard follow the auth screens' green instead, copy the `brand` values here.
         accent: {
           50: "#ecfdf5",
@@ -57,6 +57,10 @@ const config: Config = {
           "0%": { opacity: "0" },
           "100%": { opacity: "1" },
         },
+        indeterminate: {
+          "0%": { transform: "translateX(-100%)" },
+          "100%": { transform: "translateX(350%)" },
+        },
         shake: {
           "0%,100%": { transform: "translateX(0)" },
           "25%": { transform: "translateX(-4px)" },
@@ -67,6 +71,7 @@ const config: Config = {
         "fade-up": "fade-up 0.4s ease-out both",
         "slide-in": "slide-in 0.22s ease-out both",
         "fade-in": "fade-in 0.2s ease-out both",
+        indeterminate: "indeterminate 1.4s ease-in-out infinite",
         shake: "shake 0.25s ease-in-out 2",
       },
     },

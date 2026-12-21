@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { CATEGORY_LABEL } from "@/lib/data";
 import type { Summary } from "@/lib/finance";
 import { formatVnd } from "@/lib/format";
@@ -5,9 +6,23 @@ import Card from "./Card";
 
 /** Housing is a fixed bill, so the card highlights the three flexible budgets under the most pressure. */
 export default function BudgetUsage({ summary }: { summary: Summary }) {
-  const flexible = summary.budgets.filter((b) => b.category !== "housing");
+  const nonHousing = summary.budgets.filter((b) => b.category !== "housing");
+  const flexible = nonHousing.length ? nonHousing : summary.budgets;
   const shown = [...flexible].sort((a, b) => b.ratio - a.ratio).slice(0, 3);
   const ordered = flexible.filter((b) => shown.includes(b));
+
+  if (summary.budgets.length === 0) {
+    return (
+      <Card title="Budget usage" subtitle="No monthly limits set yet" action={{ label: "Create a budget", href: "/budgets" }}>
+        <p className="text-sm text-ink-500">
+          Set a monthly limit for a category and its progress will show here.{" "}
+          <Link href="/budgets" className="font-semibold text-accent-600 hover:underline">
+            Create budget
+          </Link>
+        </p>
+      </Card>
+    );
+  }
 
   return (
     <Card

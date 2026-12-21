@@ -1,9 +1,20 @@
-import { BUDGETS, OPENING_BALANCE, type CategoryId, type Transaction } from "./data";
+import { OPENING_BALANCE, type Budget, type CategoryId, type Transaction } from "./data";
 import { percent, toISODate } from "./format";
 
 export type CategorySpend = { category: CategoryId; amount: number; share: number };
+export type BudgetState = "on_track" | "near_limit" | "at_limit" | "over";
+
+/** Under 90% is on track, 90-99% near the limit, exactly 100% at the limit, above that over budget. */
+export function budgetState(spent: number, limit: number): BudgetState {
+  if (spent > limit) return "over";
+  if (spent === limit) return "at_limit";
+  return spent / limit >= 0.9 ? "near_limit" : "on_track";
+}
+
 export type BudgetStatus = {
+  id: string;
   category: CategoryId;
+  state: BudgetState;
   spent: number;
   limit: number;
   /** spent / limit, e.g. 1.125 = 112% */
@@ -44,7 +55,7 @@ const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 
 const sum = (list: Transaction[]) => list.reduce((acc, t) => acc + t.amount, 0);
 
-export function summarize(all: Transaction[], now: Date): Summary {
+export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = []): Summary {
   const confirmed = all.filter((t) => t.status === "confirmed");
   const today = toISODate(now);
   const curKey = today.slice(0, 7);
@@ -75,11 +86,11 @@ export function summarize(all: Transaction[], now: Date): Summary {
     .map(([category, amount]) => ({ category, amount, share: percent(amount, expenses) }))
     .sort((a, b) => b.amount - a.amount);
 
-  const budgets: BudgetStatus[] = BUDGETS.map(({ category, limit }) => {
+  const budgets: BudgetStatus[] = budgetList.map(({ id, category, limit }) => {
     const spent = spentBy.get(category) ?? 0;
-    return { category, spent, limit, ratio: spent / limit, over: Math.max(0, spent - limit) };
+    return { id, category, state: budgetState(spent, limit), spent, limit, ratio: spent / limit, over: Math.max(0, spent - limit) };
   });
-  const totalLimit = BUDGETS.reduce((acc, b) => acc + b.limit, 0);
+  const totalLimit = budgetList.reduce((acc, b) => acc + b.limit, 0);
   const budgetedSpend = budgets.reduce((acc, b) => acc + b.spent, 0);
 
   const recent = [...confirmed]
@@ -102,7 +113,7 @@ export function summarize(all: Transaction[], now: Date): Summary {
     totalLimit,
     budgetedSpend,
     budgetRemaining: totalLimit - budgetedSpend,
-    budgetUsedPct: percent(budgetedSpend, totalLimit),
+    budgetUsedPct: totalLimit > 0 ? percent(budgetedSpend, totalLimit) : 0,
     prevIncome,
     prevExpenses,
     prevMonthLabel: `${SHORT_MONTHS[prevDate.getMonth()]} ${prevDate.getFullYear()}`,

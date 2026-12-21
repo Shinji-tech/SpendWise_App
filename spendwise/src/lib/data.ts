@@ -79,8 +79,11 @@ export const ACCOUNT_LABEL: Record<AccountId, string> = {
 
 export const isDraft = (t: Pick<Transaction, "status">) => t.status !== "confirmed";
 
-/** Monthly limits. Combined = 4,500,000đ. `other` is intentionally unbudgeted. */
-export const BUDGETS: { category: CategoryId; limit: number }[] = [
+/** A monthly limit for one expense category. Saved per user in the database. */
+export type Budget = { id: string; category: CategoryId; limit: number };
+
+/** Demo budgets (combined 4,500,000đ), used only by the seed script. New accounts start with none. */
+export const DEMO_BUDGETS: { category: CategoryId; limit: number }[] = [
   { category: "housing", limit: 3_000_000 },
   { category: "utilities", limit: 700_000 },
   { category: "shopping", limit: 400_000 },

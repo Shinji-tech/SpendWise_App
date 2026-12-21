@@ -79,6 +79,18 @@ const MIGRATIONS: string[] = [
   /* 3 — what the receipt reader was unsure about (JSON list), kept on drafts until they are confirmed */ `
   ALTER TABLE transactions ADD COLUMN review_flags TEXT;
   `,
+
+  /* 4 — monthly budgets: one limit per category per user (category is plain text so custom categories can be budgeted later) */ `
+  CREATE TABLE budgets (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    category     TEXT NOT NULL,
+    limit_amount INTEGER NOT NULL CHECK (limit_amount > 0),   -- whole dong per month
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    UNIQUE (user_id, category)
+  );
+  `,
 ];
 
 function migrate(db: Database.Database) {
