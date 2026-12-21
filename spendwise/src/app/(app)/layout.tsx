@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { BudgetsProvider } from "@/lib/budgets-store";
+import { GoalsProvider } from "@/lib/goals-store";
 import { TransactionsProvider } from "@/lib/store";
 import { getCurrentUser } from "@/server/session";
 
@@ -16,7 +17,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <TransactionsProvider>
       <BudgetsProvider>
-        <AppShell user={user}>{children}</AppShell>
+        <GoalsProvider>
+          <AppShell user={user}>{children}</AppShell>
+        </GoalsProvider>
       </BudgetsProvider>
     </TransactionsProvider>
   );

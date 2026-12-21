@@ -29,7 +29,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/scan-receipt`    | SpendWise · Web · Scan receipt (upload, processing, failure; needs the OCR service, see below) |
 | `/scan-receipt/:id` | SpendWise · Web · Receipt review (check the original, correct fields, confirm or discard a scanned draft) |
 | `/budgets`          | SpendWise · Web · Budgets (monthly limit per category, Create / Edit / Delete budget, empty and over-budget states) |
-| `/goals`, `/analytics`, `/accounts`, `/settings` | Placeholders (updated in the next steps) |
+| `/goals`            | SpendWise · Web · Goals (saving goals, Add savings, Create / Edit / Delete goal, empty state) |
+| `/analytics`, `/accounts`, `/settings` | Placeholders (updated in the next steps) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
@@ -74,6 +75,17 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - Budgets are saved per user in the database (`budgets` table, migration 4). **New accounts start with no budgets** (the Dashboard and Advisor handle that); `npm run db:seed` adds the 5 demo budgets to the demo account
 - The Dashboard's Budget usage card and "Budget remaining" tile now read these saved budgets, and so does the Advisor
 
+## Goals
+
+- A goal has a name, a target amount and a deadline. **Saved** is the sum of the savings you add to it; each saving has an amount, a date and an optional note
+- Savings are **earmarked, not transactions**: adding one never changes a balance, a budget or a chart (the page says so, as in the design)
+- **Suggested per month** = what is left to save ÷ the calendar months from this month to the deadline month (both included), rounded up to the next 1,000đ. A goal whose deadline has passed shows "Deadline passed"; a full goal shows "Goal reached" and Add savings is disabled
+- The percentage never rounds up to 100% before the goal is really full
+- You can't save more than what is left (the message tells you how much is left). Editing a goal can't set the target below what is already saved
+- **Edit goal** also lists the savings added so far, so a mistaken one can be removed. Deleting a goal deletes its savings history but never touches balances
+- Saved per user in the database (`goals` and `goal_contributions`, migration 5). **New accounts start with no goals**; `npm run db:seed` adds two demo goals whose dates are relative to today
+- The Dashboard's Saving goals card and the Advisor read these goals
+
 ## Backend
 
 ### Database (SQLite, `better-sqlite3`, plain SQL)
@@ -104,6 +116,10 @@ The schema is created automatically on first start. Later changes go into the `M
 | `POST/GET/DELETE /api/transactions/:id/receipt` | upload / open / remove the receipt file |
 | `GET/POST /api/budgets` | list / create a budget `{category, limit}` (one per category) |
 | `GET/PATCH/DELETE /api/budgets/:id` | read / change the limit / delete (404 if it isn't yours) |
+| `GET/POST /api/goals` | list / create a goal `{name, target, deadline}` |
+| `GET/PATCH/DELETE /api/goals/:id` | goal with its savings / edit / delete |
+| `GET/POST /api/goals/:id/contributions` | list savings / add savings `{amount, date, note}` (never more than what is left) |
+| `DELETE /api/goals/:id/contributions/:cid` | remove one saving |
 
 ### Security notes
 

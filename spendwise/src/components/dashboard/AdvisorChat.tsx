@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { answerQuestion, SUGGESTIONS } from "@/lib/advisor";
+import { useGoals } from "@/lib/goals-store";
 import type { Summary } from "@/lib/finance";
 import { CloseIcon, SendIcon, SparkleIcon } from "../app-icons";
 
@@ -17,6 +18,7 @@ type Props = {
 
 /** Floating advisor: round bubble bottom-right that opens a small chat panel. */
 export default function AdvisorChat({ open, onOpenChange, summary, now, firstName }: Props) {
+  const { goals } = useGoals();
   const [messages, setMessages] = useState<Message[]>(() => [
     {
       id: 0,
@@ -63,7 +65,7 @@ export default function AdvisorChat({ open, onOpenChange, summary, now, firstNam
     setDraft("");
     setTyping(true);
     timer.current = setTimeout(() => {
-      setMessages((m) => [...m, { id: nextId.current++, role: "advisor", text: answerQuestion(question, summary, now) }]);
+      setMessages((m) => [...m, { id: nextId.current++, role: "advisor", text: answerQuestion(question, summary, now, goals) }]);
       setTyping(false);
     }, 650);
   }

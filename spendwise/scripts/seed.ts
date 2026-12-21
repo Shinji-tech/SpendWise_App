@@ -6,8 +6,9 @@
  *
  * Accounts you register yourself start empty and are never touched by this script.
  */
-import { buildSeed, DEMO_BUDGETS } from "../src/lib/data";
+import { buildDemoGoals, buildSeed, DEMO_BUDGETS } from "../src/lib/data";
 import { createBudget, listBudgets } from "../src/server/budgets";
+import { addContribution, createGoal, listGoals } from "../src/server/goals";
 import { getDb } from "../src/server/db";
 import { createTransaction } from "../src/server/transactions";
 import { hashPassword, newId } from "../src/server/security";
@@ -59,6 +60,15 @@ async function main() {
   if (listBudgets(user.id).length === 0) {
     for (const b of DEMO_BUDGETS) createBudget(user.id, b.category, b.limit);
     console.log(`Added ${DEMO_BUDGETS.length} sample budgets.`);
+  }
+
+  if (listGoals(user.id).length === 0) {
+    const goals = buildDemoGoals(new Date());
+    for (const g of goals) {
+      const created = createGoal(user.id, g.name, g.target, g.deadline);
+      for (const c of g.contributions) addContribution(user.id, created.id, c.amount, c.date, "");
+    }
+    console.log(`Added ${goals.length} sample saving goals.`);
   }
 
   console.log(`\nDemo login:\n  email:    ${DEMO.email}\n  password: ${DEMO.password}\n`);
