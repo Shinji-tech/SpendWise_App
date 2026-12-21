@@ -10,15 +10,21 @@ import {
   type Receipt,
   type TransactionCategory,
 } from "@/lib/data";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import { ApiClientError } from "@/lib/api";
 import { formatBytes, formatDate, formatVnd, toISODate } from "@/lib/format";
+import type { ReceiptSuggestion } from "@/lib/ocr";
 import { useTransactions } from "@/lib/store";
 import { ChevronDownIcon, CloseIcon, FileIcon, PaperclipIcon, TrashIcon } from "../app-icons";
 import Alert from "../Alert";
 import { SpinnerIcon } from "../icons";
 
-export type DrawerMode = { kind: "add" } | { kind: "edit"; id: string };
+/** Values read from a receipt photo, plus the photo itself (uploaded when the user saves). */
+export type Prefill = { suggestion: ReceiptSuggestion; file: File };
 
-type Props = { mode: DrawerMode; onClose: () => void; onToast: (message: string) => void };
+export type DrawerMode = { kind: "add"; prefill?: Prefill } | { kind: "edit"; id: string };
+
+type Props = { mode: DrawerMode; onClose: () => void; onToast: (title: string, description?: string, tone?: "success" | "error") => void };
 type Errors = Partial<Record<"amount" | "title" | "category" | "account" | "date", string>>;
 
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
@@ -48,6 +54,8 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const existing = mode.kind === "edit" ? transactions.find((t) => t.id === mode.id) : undefined;
   const editing = mode.kind === "edit";
   const draft = existing ? isDraft(existing) : false;
+  const prefill = mode.kind === "add" ? mode.prefill : undefined;
+  const sg = prefill?.suggestion;
 
   const uid = useId();
   const panelRef = useRef<HTMLFormElement>(null);
@@ -55,14 +63,19 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const returnFocus = useRef<Element | null>(null);
 
   const [type, setType] = useState<"expense" | "income">(existing?.type ?? "expense");
-  const [digits, setDigits] = useState(existing ? String(existing.amount) : "");
-  const [title, setTitle] = useState(existing?.title ?? "");
-  const [category, setCategory] = useState<TransactionCategory | "">(existing?.category ?? "");
-  const [account, setAccount] = useState<AccountId | "">(existing?.account ?? "");
-  const [date, setDate] = useState(existing?.date ?? toISODate(now));
-  const [note, setNote] = useState(existing?.note ?? "");
-  const [receipt, setReceipt] = useState<Receipt | undefined>(existing?.receipt);
+  const [digits, setDigits] = useState(existing ? String(existing.amount) : sg?.amount ? String(sg.amount) : "");
+  const [title, setTitle] = useState(existing?.title ?? sg?.title ?? "");
+  const [category, setCategory] = useState<TransactionCategory | "">(existing?.category ?? sg?.category ?? "");
+  const [account, setAccount] = useState<AccountId | "">(existing?.account ?? sg?.account ?? "");
+  const [date, setDate] = useState(existing?.date ?? sg?.date ?? toISODate(now));
+  const [note, setNote] = useState(existing?.note ?? sg?.note ?? "");
+  // `receipt` is what the form shows; `newFile` is a freshly picked file that still has to be uploaded.
+  const [receipt, setReceipt] = useState<Receipt | undefined>(
+    existing?.receipt ?? (prefill ? { name: prefill.file.name, size: prefill.file.size, kind: "image" } : undefined),
+  );
+  const [newFile, setNewFile] = useState<File | null>(prefill?.file ?? null);
   const [errors, setErrors] = useState<Errors>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [receiptError, setReceiptError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -86,7 +99,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !saving) {
-        onClose();
+        if (!confirmDelete) onClose(); // the confirm dialog handles its own Escape
         return;
       }
       if (e.key !== "Tab" || !panelRef.current) return;
@@ -122,14 +135,15 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
     e.target.value = "";
     if (!file) return;
     const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-    const isImage = /^image\/(jpeg|png)$/.test(file.type) || /\.(jpe?g|png)$/i.test(file.name);
-    if (!isPdf && !isImage) return setReceiptError("Use a JPG, PNG or PDF file.");
+    const isImage = /^image\/(jpeg|png|webp)$/.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!isPdf && !isImage) return setReceiptError("Use a JPG, PNG, WEBP or PDF file.");
     if (file.size > MAX_RECEIPT_BYTES) return setReceiptError("That file is larger than 10 MB.");
     setReceiptError(null);
-    setReceipt({ name: file.name, size: file.size, kind: isPdf ? "pdf" : "image" });
+    setNewFile(file);
+    setReceipt({ name: file.name, size: file.size, kind: isPdf ? "pdf" : "image" }); // no url until the server has it
   }
 
-  function onSubmit(e: FormEvent) {
+  async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (saving) return;
     const value = Number(digits);
@@ -148,33 +162,56 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
     }
 
     setSaving(true);
-    window.setTimeout(() => {
-      const fields = {
-        type,
-        title: title.trim(),
-        note: note.trim(),
-        amount: value,
-        date,
-        category: (type === "income" ? "income" : category) as TransactionCategory,
-        account: account as AccountId,
-        receipt,
-      };
+    setFormError(null);
+    const fields = {
+      type,
+      title: title.trim(),
+      note: note.trim(),
+      amount: value,
+      date,
+      category: (type === "income" ? "income" : category) as TransactionCategory,
+      account: account as AccountId,
+    };
+    try {
+      let result;
       if (existing) {
-        updateTransaction(existing.id, { ...fields, status: "confirmed" });
-        onToast(draft ? `Receipt confirmed · ${formatVnd(value)} posted` : "Changes saved");
+        // Confirming a draft = saving it with status "confirmed". The server decides what is allowed.
+        result = await updateTransaction(
+          existing.id,
+          { ...fields, status: "confirmed" },
+          { file: newFile, remove: !receipt && !!existing.receipt },
+        );
+        onToast(draft ? "Receipt confirmed" : "Transaction saved", draft ? `${formatVnd(value)} was added to your balance and budgets.` : "Your balance and budgets are up to date.");
       } else {
-        addTransaction(fields);
-        onToast(`${type === "income" ? "Income" : "Expense"} of ${formatVnd(value)} added`);
+        result = await addTransaction(fields, newFile);
+        onToast("Transaction saved", "Your balance and budgets are up to date.");
       }
+      if (result.receiptError) onToast("Transaction saved, receipt not uploaded", result.receiptError, "error");
       onClose();
-    }, 350);
+    } catch (err) {
+      // Show the server's message. Field errors go under their fields.
+      if (err instanceof ApiClientError && err.fields) {
+        const mapped: Errors = {};
+        for (const k of ["amount", "title", "category", "account", "date"] as const) if (err.fields[k]) mapped[k] = err.fields[k];
+        setErrors(mapped);
+      }
+      setFormError(err instanceof ApiClientError ? err.message : "Couldn't save. Please try again.");
+      setSaving(false);
+    }
   }
 
-  function onDelete() {
-    if (!existing) return;
-    deleteTransaction(existing.id);
-    onToast("Transaction deleted");
-    onClose();
+  async function onDelete() {
+    if (!existing || saving) return;
+    setSaving(true);
+    try {
+      await deleteTransaction(existing.id);
+      onToast("Transaction deleted", "Your balance and budgets are up to date.");
+      onClose();
+    } catch (err) {
+      setConfirmDelete(false);
+      setFormError(err instanceof ApiClientError ? err.message : "Couldn't delete. Please try again.");
+      setSaving(false);
+    }
   }
 
   const heading = editing ? "Edit transaction" : "Add transaction";
@@ -227,6 +264,19 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-6 pb-5 pt-1">
+          {sg && (
+            <Alert tone="info">
+              <p>Read from your receipt. The reader can make mistakes, so check every field before saving.</p>
+              {sg.flags.length > 0 && (
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-ink-500">
+                  {sg.flags.map((f) => (
+                    <li key={f}>{f}</li>
+                  ))}
+                </ul>
+              )}
+            </Alert>
+          )}
+
           {draft && (
             <Alert tone="info">
               This is a receipt draft. It isn&apos;t counted in your balance, budgets or analytics until you confirm it. Check the details below.
@@ -370,7 +420,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
           </Labeled>
 
           <div className="rounded-xl border border-ink-200 bg-ink-100/50 p-4">
-            <input ref={fileRef} type="file" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" className="hidden" onChange={onFile} aria-label="Receipt file" />
+            <input ref={fileRef} type="file" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={onFile} aria-label="Receipt file" />
             {receipt ? (
               <div>
                 <div className="flex items-start gap-2.5">
@@ -378,6 +428,16 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-ink-900">{receipt.name}</p>
                     <p className="mt-0.5 text-xs text-ink-500">{attachedLabel}</p>
+                    {receipt.url && !newFile && (
+                      <a
+                        href={receipt.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-1 inline-block text-xs font-semibold text-accent-600 hover:underline"
+                      >
+                        View receipt
+                      </a>
+                    )}
                   </div>
                 </div>
                 <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
@@ -392,6 +452,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                     type="button"
                     onClick={() => {
                       setReceipt(undefined);
+                      setNewFile(null);
                       setReceiptError(null);
                     }}
                     className="h-10 rounded-xl px-3 text-sm font-medium text-ink-500 transition hover:text-red-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400"
@@ -406,7 +467,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                   <PaperclipIcon className="h-5 w-5" />
                 </span>
                 <p className="mt-1.5 text-sm font-semibold text-ink-900">Attach receipt</p>
-                <p className="mt-0.5 text-xs text-ink-500">JPG, PNG or PDF · up to 10 MB</p>
+                <p className="mt-0.5 text-xs text-ink-500">JPG, PNG, WEBP or PDF · up to 10 MB</p>
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}
@@ -425,6 +486,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
         </div>
 
         <footer className="space-y-2 border-t border-ink-200 bg-white px-6 py-3.5">
+          {formError && <Alert tone="error">{formError}</Alert>}
           <button
             type="submit"
             disabled={saving}
@@ -442,29 +504,19 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
             Cancel
           </button>
 
-          {editing && confirmDelete && (
-            <div role="alert" className="flex items-center justify-between gap-3 rounded-xl bg-red-50 px-3.5 py-2.5 text-[13px] text-red-700">
-              <span>Delete this transaction? This can&apos;t be undone.</span>
-              <span className="flex shrink-0 gap-1.5">
-                <button
-                  type="button"
-                  onClick={onDelete}
-                  className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-                >
-                  Delete
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="rounded-lg px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-                >
-                  Keep
-                </button>
-              </span>
-            </div>
-          )}
         </footer>
       </form>
+
+      {editing && confirmDelete && (
+        <ConfirmDialog
+          title="Delete this transaction?"
+          body="This removes the record and updates your balance. It can't be undone."
+          confirmLabel="Delete transaction"
+          busy={saving}
+          onConfirm={onDelete}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
     </div>
   );
 }

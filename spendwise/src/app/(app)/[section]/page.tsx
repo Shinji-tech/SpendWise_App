@@ -9,11 +9,8 @@ const SECTIONS: Record<string, { title: string; blurb: string }> = {
   settings: { title: "Settings", blurb: "Profile, currency and preferences." },
 };
 
-export const dynamicParams = false;
-
-export function generateStaticParams() {
-  return Object.keys(SECTIONS).map((section) => ({ section }));
-}
+// Rendered per request, so the login check in the (app) layout always runs.
+export const dynamic = "force-dynamic";
 
 export default function SectionPage({ params }: { params: { section: string } }) {
   const section = SECTIONS[params.section];

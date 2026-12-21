@@ -2,35 +2,26 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { getSession, signOut, type Session } from "@/lib/auth";
+import { signOut, type Session } from "@/lib/auth";
 import { summarize, type Summary } from "@/lib/finance";
 import { useTransactions } from "@/lib/store";
 import { MenuIcon, PlusIcon } from "./app-icons";
-import TransactionDrawer, { type DrawerMode } from "./transactions/TransactionDrawer";
+import TransactionDrawer, { type DrawerMode, type Prefill } from "./transactions/TransactionDrawer";
 import AdvisorChat from "./dashboard/AdvisorChat";
 import SearchBox from "./dashboard/SearchBox";
 import Sidebar from "./Sidebar";
 import UserMenu from "./UserMenu";
 import { CheckIcon } from "./icons";
 
-export default function AppShell({ children }: { children: ReactNode }) {
+export default function AppShell({ children, user }: { children: ReactNode; user: Session }) {
   const router = useRouter();
-  const { transactions, ready, now } = useTransactions();
-  const [session, setSession] = useState<Session | null>(null);
+  const { transactions, ready, error, reload, now } = useTransactions();
+  const session = user; // checked on the server in (app)/layout.tsx
   const [navOpen, setNavOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerMode | null>(null);
   const [advisorOpen, setAdvisorOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ title: string; description?: string; tone: "success" | "error" } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const s = getSession();
-    if (!s) {
-      router.replace("/login");
-      return;
-    }
-    setSession(s);
-  }, [router]);
 
   useEffect(() => () => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -43,20 +34,42 @@ export default function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [navOpen]);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
+  const showToast = useCallback((title: string, description?: string, tone: "success" | "error" = "success") => {
+    setToast({ title, description, tone });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
   const summary = useMemo(() => summarize(transactions, now), [transactions, now]);
-  const firstName = session?.name.trim().split(/\s+/)[0] || "there";
+  const firstName = session.name.trim().split(/\s+/)[0] || "there";
   const openAdd = useCallback(() => setDrawer({ kind: "add" }), []);
   const openEdit = useCallback((id: string) => setDrawer({ kind: "edit", id }), []);
-  const shell = useMemo(() => ({ summary, firstName, openAdd, openEdit, showToast }), [summary, firstName, openAdd, openEdit, showToast]);
+  const openScanned = useCallback((prefill: Prefill) => setDrawer({ kind: "add", prefill }), []);
+  const shell = useMemo(
+    () => ({ summary, firstName, openAdd, openEdit, openScanned, showToast }),
+    [summary, firstName, openAdd, openEdit, openScanned, showToast],
+  );
 
-  if (!session || !ready) {
+  if (!ready) {
     return <div className="min-h-screen bg-ink-100" aria-busy="true" />;
+  }
+
+  if (error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-ink-100/60 px-4">
+        <div role="alert" className="max-w-sm rounded-2xl border border-ink-200 bg-white p-6 text-center shadow-sm">
+          <h1 className="text-lg font-semibold text-ink-900">Couldn&apos;t load your data</h1>
+          <p className="mt-1.5 text-sm text-ink-500">{error}</p>
+          <button
+            type="button"
+            onClick={() => void reload()}
+            className="mt-4 h-10 rounded-xl bg-accent-600 px-4 text-sm font-semibold text-white hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -95,9 +108,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </button>
           <UserMenu
             session={session}
-            onSignOut={() => {
-              signOut();
-              router.push("/login");
+            onSignOut={async () => {
+              try {
+                await signOut(); // deletes the session on the server
+              } finally {
+                router.push("/login");
+                router.refresh();
+              }
             }}
           />
         </header>
@@ -122,11 +139,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
       {toast && (
         <div
-          role="status"
-          className="fixed bottom-6 left-1/2 z-[70] flex -translate-x-1/2 animate-fade-up items-center gap-2 rounded-xl bg-ink-900 px-4 py-2.5 text-sm font-medium text-white shadow-lg"
+          role={toast.tone === "error" ? "alert" : "status"}
+          className={`fixed bottom-6 left-1/2 z-[90] flex w-[min(92vw,420px)] -translate-x-1/2 animate-fade-up items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${
+            toast.tone === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
         >
-          <CheckIcon className="h-4 w-4 text-emerald-400" />
-          {toast}
+          <CheckIcon className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <p className="font-semibold">{toast.title}</p>
+            {toast.description && <p className="mt-0.5 text-[13px] opacity-90">{toast.description}</p>}
+          </div>
         </div>
       )}
     </div>
@@ -140,7 +162,9 @@ type ShellValue = {
   openAdd: () => void;
   /** Open the edit drawer for a transaction id. */
   openEdit: (id: string) => void;
-  showToast: (message: string) => void;
+  /** Open the add drawer filled in from a scanned receipt. */
+  openScanned: (prefill: Prefill) => void;
+  showToast: (title: string, description?: string, tone?: "success" | "error") => void;
 };
 
 const ShellContext = createContext<ShellValue | null>(null);

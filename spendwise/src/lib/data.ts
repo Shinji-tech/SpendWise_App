@@ -13,8 +13,22 @@ export type AccountId = "cash" | "momo" | "vietcombank";
  */
 export type TransactionStatus = "confirmed" | "needs_review" | "processing";
 
-/** Only metadata is kept in the browser. Real file upload belongs to your backend. */
-export type Receipt = { name: string; size: number; kind: "image" | "pdf" };
+/** `url` is set when the file is stored on the server (opens through the authenticated receipt route). */
+export type Receipt = { name: string; size: number; kind: "image" | "pdf"; url?: string };
+
+export type LineItem = { name: string; quantity: number; unitPrice: number | null; total: number };
+
+/** What was printed on the receipt. Loaded with a single transaction, not with the list. */
+export type ReceiptDetails = {
+  address: string | null;
+  /** HH:MM */
+  time: string | null;
+  number: string | null;
+  subtotal: number | null;
+  tax: number | null;
+  discount: number | null;
+  items: LineItem[];
+};
 
 export type Transaction = {
   id: string;
@@ -29,6 +43,7 @@ export type Transaction = {
   account: AccountId;
   status: TransactionStatus;
   receipt?: Receipt;
+  details?: ReceiptDetails;
   createdAt: number;
 };
 
@@ -96,6 +111,7 @@ export function buildSeed(now: Date): Transaction[] {
   type Row = Omit<Transaction, "id" | "createdAt" | "status"> & { status?: TransactionStatus };
   const img = (name: string): Receipt => ({ name, size: 240_000, kind: "image" });
   const pdf = (name: string): Receipt => ({ name, size: 180_000, kind: "pdf" });
+  const item = (name: string, quantity: number, unitPrice: number): LineItem => ({ name, quantity, unitPrice, total: quantity * unitPrice });
 
   const rows: Row[] = [
     // Last month
@@ -111,11 +127,17 @@ export function buildSeed(now: Date): Transaction[] {
     { type: "expense", title: "EVN electricity", note: `${prevMonthName} electricity bill`, amount: 600_000, date: thisMonth(5), category: "utilities", account: "vietcombank", receipt: pdf("evn-bill.pdf") },
     { type: "expense", title: "Shopee", note: "Personal shopping", amount: 450_000, date: thisMonth(6), category: "shopping", account: "vietcombank", receipt: pdf("shopee-order.pdf") },
     { type: "expense", title: "Grab", note: "Ride home", amount: 120_000, date: thisMonth(7), category: "transport", account: "momo", receipt: img("grab-07-oct.png") },
-    { type: "expense", title: "Circle K", note: "Snacks and drinks", amount: 85_000, date: thisMonth(8), category: "food", account: "cash", receipt: img("circle-k-08-oct.jpg") },
-    { type: "expense", title: "Highlands Coffee", note: "Afternoon coffee and bánh mì", amount: 65_000, date: thisMonth(9), category: "food", account: "cash", receipt: img("highlands-09-oct.jpg") },
+    { type: "expense", title: "Circle K", note: "Snacks and drinks", amount: 85_000, date: thisMonth(8), category: "food", account: "cash", receipt: img("circle-k-08-oct.jpg"),
+      details: { address: "112 Lê Lợi, Quận 1, TP. HCM", time: "19:05", number: "CK-0108-3391", subtotal: 85_000, tax: 0, discount: 0,
+        items: [item("Coca-Cola lon", 2, 12_000), item("Poca khoai tây", 1, 22_000), item("Sữa chua uống", 3, 13_000)] } },
+    { type: "expense", title: "Highlands Coffee", note: "Afternoon coffee and bánh mì", amount: 65_000, date: thisMonth(9), category: "food", account: "cash", receipt: img("highlands-09-oct.jpg"),
+      details: { address: "28 Nguyễn Huệ, Quận 1, TP. HCM", time: "14:32", number: "HC-1026-0842", subtotal: 65_000, tax: 0, discount: 0,
+        items: [item("Phin Sữa Đá (M)", 1, 39_000), item("Bánh Mì Gà Xé", 1, 26_000)] } },
     // Receipt drafts (not counted anywhere until confirmed)
     { type: "expense", title: "Circle K", note: "", amount: 32_000, date: thisMonth(10), category: "food", account: "cash", status: "needs_review", receipt: img("circle-k-10-oct.jpg") },
-    { type: "expense", title: "Highlands Coffee", note: "", amount: 75_000, date: thisMonth(10), category: "food", account: "cash", status: "needs_review", receipt: img("highlands-10-oct.jpg") },
+    { type: "expense", title: "Highlands Coffee", note: "", amount: 75_000, date: thisMonth(10), category: "food", account: "cash", status: "needs_review", receipt: img("highlands-10-oct.jpg"),
+      details: { address: "28 Nguyễn Huệ, Quận 1, TP. HCM", time: "15:10", number: "HC-1026-0911", subtotal: 65_000, tax: 0, discount: 0,
+        items: [item("Phin Sữa Đá (M)", 1, 39_000), item("Bánh Mì Gà Xé", 1, 26_000)] } },
   ];
 
   const base = now.getTime();

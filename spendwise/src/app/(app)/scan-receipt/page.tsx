@@ -1,316 +1,241 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
-import Alert from "@/components/Alert";
-import Button from "@/components/Button";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "@/components/AppShell";
-import { ACCOUNTS, CATEGORY_LABEL, EXPENSE_CATEGORIES, type AccountId, type CategoryId } from "@/lib/data";
-import { useTransactions } from "@/lib/store";
+import Alert from "@/components/Alert";
+import { ScanIcon } from "@/components/app-icons";
+import { SpinnerIcon } from "@/components/icons";
+import { ApiClientError } from "@/lib/api";
+import { CATEGORY_LABEL, ACCOUNT_LABEL } from "@/lib/data";
+import { formatBytes, formatDate, formatVnd } from "@/lib/format";
+import { readerStatus, scanReceipt, type ReaderStatus, type ReceiptSuggestion } from "@/lib/ocr";
 
-const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
-const IMAGE_NAME = /\.(jpe?g|png|webp|bmp)$/i;
+const MAX_BYTES = 10 * 1024 * 1024;
+const ACCEPT = "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp";
 
-type ReviewFlag = { field?: string; reason?: string; detail?: string };
-type OcrResult = {
-  merchant_name: string | null;
-  receipt_date: string | null;
-  total_amount: number | null;
-  ocr_text: string;
-  review_flags: ReviewFlag[];
-  status: string;
-  error: string | null;
+const STATUS_TEXT: Record<ReaderStatus | "checking", { label: string; dot: string }> = {
+  checking: { label: "Checking the receipt reader…", dot: "bg-ink-400" },
+  ready: { label: "Receipt reader ready", dot: "bg-emerald-500" },
+  loading: { label: "Receipt reader is starting (first start can take a few minutes)", dot: "bg-amber-500" },
+  error: { label: "Receipt reader has a problem", dot: "bg-red-500" },
+  offline: { label: "Receipt reader is offline", dot: "bg-red-500" },
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function readOcrResult(value: unknown): OcrResult | null {
-  if (!isRecord(value) || !isRecord(value.meta)) return null;
-  const review = isRecord(value.review) ? value.review : {};
-  const flags = Array.isArray(review.flags)
-    ? review.flags.filter(isRecord).map((flag) => ({
-        field: typeof flag.field === "string" ? flag.field : undefined,
-        reason: typeof flag.reason === "string" ? flag.reason : undefined,
-        detail: typeof flag.detail === "string" ? flag.detail : undefined,
-      }))
-    : [];
-  const merchant = typeof value.merchant_name === "string" ? value.merchant_name : null;
-  const date = typeof value.receipt_date === "string" ? value.receipt_date : null;
-  const amount = typeof value.total_amount === "number" && Number.isFinite(value.total_amount) ? value.total_amount : null;
-
-  return {
-    merchant_name: merchant,
-    receipt_date: date,
-    total_amount: amount,
-    ocr_text: typeof value.ocr_text === "string" ? value.ocr_text : "",
-    review_flags: flags,
-    status: typeof value.meta.status === "string" ? value.meta.status : "unknown",
-    error: typeof value.meta.error === "string" ? value.meta.error : null,
-  };
-}
-
-function todayISO() {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
+function Row({ label, value, missing }: { label: string; value: string | null; missing?: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-b border-ink-100 py-2 last:border-0">
+      <dt className="text-sm text-ink-500">{label}</dt>
+      <dd className={`text-right text-sm font-semibold ${value ? "text-ink-900" : "text-amber-600"}`}>{value ?? missing ?? "Not found"}</dd>
+    </div>
+  );
 }
 
 export default function ScanReceiptPage() {
-  const router = useRouter();
-  const { addTransaction } = useTransactions();
-  const { showToast } = useShell();
+  const { openScanned } = useShell();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [reader, setReader] = useState<ReaderStatus | "checking">("checking");
   const [file, setFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [result, setResult] = useState<OcrResult | null>(null);
-  const [title, setTitle] = useState("");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState("");
-  const [category, setCategory] = useState<CategoryId | "">("");
-  const [account, setAccount] = useState<AccountId | "">("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
+  const [result, setResult] = useState<ReceiptSuggestion | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const checkReader = useCallback(async () => setReader(await readerStatus()), []);
+  useEffect(() => {
+    void checkReader();
+  }, [checkReader]);
+
+  // Poll while the models are still loading.
+  useEffect(() => {
+    if (reader !== "loading") return;
+    const id = setInterval(() => void checkReader(), 4000);
+    return () => clearInterval(id);
+  }, [reader, checkReader]);
 
   useEffect(() => {
-    if (!previewUrl) return;
-    return () => URL.revokeObjectURL(previewUrl);
-  }, [previewUrl]);
+    if (!file) return setPreview(null);
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
-  function chooseFile(nextFile: File | undefined) {
-    if (!nextFile) return;
-    if (!IMAGE_NAME.test(nextFile.name)) {
-      setError("Choose a JPG, PNG, WEBP or BMP image.");
-      return;
-    }
-    if (nextFile.size > MAX_RECEIPT_BYTES) {
-      setError("That image is larger than 10 MB.");
-      return;
-    }
-
-    setError(null);
-    setFile(nextFile);
+  const choose = useCallback((f: File | undefined | null) => {
+    if (!f) return;
     setResult(null);
-    setTitle("");
-    setAmount("");
-    setDate("");
-    setCategory("");
-    setAccount("");
-    setPreviewUrl(URL.createObjectURL(nextFile));
-  }
-
-  async function scanReceipt() {
-    if (!file || scanning) return;
-    setScanning(true);
+    if (!/^image\/(jpeg|png|webp)$/.test(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name)) {
+      setFile(null);
+      return setError("Use a JPG, PNG or WEBP photo of the receipt.");
+    }
+    if (f.size > MAX_BYTES) {
+      setFile(null);
+      return setError("That photo is larger than 10 MB.");
+    }
     setError(null);
+    setFile(f);
+  }, []);
 
-    const form = new FormData();
-    form.set("file", file);
+  // Pasting a screenshot or copied image also works.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const img = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      if (img) choose(img);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [choose]);
+
+  async function read() {
+    if (!file || busy) return;
+    setBusy(true);
+    setError(null);
+    setResult(null);
     try {
-      const response = await fetch("/api/receipts/ocr", { method: "POST", body: form });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const detail = isRecord(payload) && typeof payload.detail === "string" ? payload.detail : "The receipt could not be scanned.";
-        throw new Error(detail);
-      }
-
-      const parsed = readOcrResult(payload);
-      if (!parsed) throw new Error("The OCR service returned an unexpected response.");
-
-      setResult(parsed);
-      setTitle(parsed.merchant_name ?? "");
-      setAmount(parsed.total_amount !== null && parsed.total_amount > 0 ? String(Math.round(parsed.total_amount)) : "");
-      setDate(parsed.receipt_date && /^\d{4}-\d{2}-\d{2}$/.test(parsed.receipt_date) ? parsed.receipt_date : "");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The receipt could not be scanned.");
+      setResult(await scanReceipt(file));
+      void checkReader();
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Couldn't read the receipt. Please try again.");
+      void checkReader();
     } finally {
-      setScanning(false);
+      setBusy(false);
     }
   }
 
-  function saveTransaction(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const value = Number(amount);
-    if (!file || title.trim().length < 2 || !Number.isFinite(value) || value <= 0 || !date || !category || !account) {
-      setError("Enter a merchant, valid amount and date, category, and account before saving.");
-      return;
-    }
-    if (date > todayISO()) {
-      setError("Receipt date can't be in the future.");
-      return;
-    }
-
-    addTransaction({
-      type: "expense",
-      title: title.trim(),
-      note: "",
-      amount: value,
-      date,
-      category,
-      account,
-      receipt: { name: file.name, size: file.size, kind: "image" },
-    });
-    showToast("Receipt transaction added");
-    router.push("/transactions");
+  function reset() {
+    setFile(null);
+    setResult(null);
+    setError(null);
   }
 
-  const canSave = Boolean(
-    file && title.trim().length >= 2 && Number(amount) > 0 && date && date <= todayISO() && category && account,
-  );
+  const status = STATUS_TEXT[reader];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5 pb-12">
-      <header>
-        <h1 className="text-xl font-semibold tracking-tight text-ink-900">Scan receipt</h1>
-        <p className="mt-1 text-sm text-ink-500">Upload a receipt image, check the extracted details, and confirm the transaction.</p>
-      </header>
-
-      {error && <Alert>{error}</Alert>}
-
-      <section className="grid gap-5 rounded-2xl border border-ink-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:grid-cols-[minmax(0,1fr)_minmax(220px,0.8fr)]">
+    <div className="mx-auto max-w-3xl py-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <label htmlFor="receipt-image" className="mb-2 block text-sm font-semibold text-ink-900">
-            Receipt image
-          </label>
-          <input
-            id="receipt-image"
-            type="file"
-            accept=".jpg,.jpeg,.png,.webp,.bmp,image/jpeg,image/png,image/webp,image/bmp"
-            onChange={(event) => chooseFile(event.target.files?.[0])}
-            className="block w-full text-sm text-ink-700 file:mr-3 file:rounded-lg file:border-0 file:bg-accent-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-accent-700 hover:file:bg-accent-100"
-          />
-          <p className="mt-2 text-xs text-ink-500">JPG, PNG, WEBP or BMP · up to 10 MB. The receipt is sent to the local Python OCR service.</p>
-          {file && <p className="mt-2 truncate text-sm font-medium text-ink-700">{file.name}</p>}
-          <Button type="button" onClick={scanReceipt} loading={scanning} disabled={!file || scanning} className="mt-4">
-            {scanning ? "Reading receipt…" : "Read receipt"}
-          </Button>
-          {scanning && <p className="mt-2 text-xs text-ink-500">The first scan may take longer while OCR models load.</p>}
+          <h1 className="text-2xl font-semibold tracking-tight text-ink-900">Scan receipt</h1>
+          <p className="mt-1 text-sm text-ink-500">Take or upload a photo and SpendWise fills in the transaction for you to check.</p>
         </div>
-        <div className="flex min-h-44 items-center justify-center overflow-hidden rounded-xl border border-dashed border-ink-300 bg-ink-100/50 p-2">
-          {previewUrl ? (
-            // The preview is an object URL created from the selected local image.
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={previewUrl} alt="Selected receipt preview" className="max-h-72 max-w-full rounded-lg object-contain" />
+        <span className="inline-flex items-center gap-2 rounded-full border border-ink-200 bg-white px-3 py-1 text-xs text-ink-700" role="status">
+          <span className={`h-2 w-2 rounded-full ${status.dot}`} aria-hidden="true" />
+          {status.label}
+        </span>
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        {/* Photo */}
+        <div className="rounded-2xl border border-ink-200 bg-white p-4">
+          <input ref={inputRef} type="file" accept={ACCEPT} className="hidden" aria-label="Receipt photo" onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ""; }} />
+          {preview && file ? (
+            <div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={preview} alt="Receipt preview" className="mx-auto max-h-80 w-auto rounded-lg border border-ink-200 object-contain" />
+              <p className="mt-2 truncate text-center text-xs text-ink-500">
+                {file.name} · {formatBytes(file.size)}
+              </p>
+              <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
+                <button
+                  type="button"
+                  onClick={() => void read()}
+                  disabled={busy}
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent-600 text-sm font-semibold text-white transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 disabled:bg-accent-400"
+                >
+                  {busy && <SpinnerIcon />}
+                  {busy ? "Reading receipt…" : result ? "Read again" : "Read receipt"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  disabled={busy}
+                  className="h-10 rounded-xl border border-ink-200 bg-white px-3 text-sm font-semibold text-accent-600 transition hover:bg-accent-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 disabled:opacity-60"
+                >
+                  Change
+                </button>
+              </div>
+            </div>
           ) : (
-            <p className="text-sm text-ink-400">Image preview</p>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                choose(e.dataTransfer.files?.[0]);
+              }}
+              className={`flex h-72 w-full flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 text-center transition focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 ${
+                dragging ? "border-accent-500 bg-accent-50" : "border-ink-200 hover:border-accent-400 hover:bg-accent-50/50"
+              }`}
+            >
+              <ScanIcon className="h-9 w-9 text-accent-600" />
+              <span className="mt-3 text-sm font-semibold text-ink-900">Choose a receipt photo</span>
+              <span className="mt-1 text-xs text-ink-500">Drop it here, paste it, or click · JPG, PNG or WEBP · up to 10 MB</span>
+            </button>
+          )}
+          <p className="mt-3 text-xs text-ink-500">Tip: lay the receipt flat, in good light, with the whole paper in the photo.</p>
+        </div>
+
+        {/* Result */}
+        <div className="rounded-2xl border border-ink-200 bg-white p-4">
+          <h2 className="text-sm font-semibold text-ink-900">What the reader found</h2>
+          {error && (
+            <div className="mt-3">
+              <Alert tone="error">{error}</Alert>
+            </div>
+          )}
+          {busy && (
+            <p className="mt-4 text-sm text-ink-500" role="status">
+              Reading your receipt… this can take up to a minute, longer the very first time while the models load.
+            </p>
+          )}
+          {!busy && !result && !error && <p className="mt-4 text-sm text-ink-500">Pick a photo and press “Read receipt”. Nothing is saved until you confirm.</p>}
+
+          {result && !busy && (
+            <div className="mt-2">
+              <dl>
+                <Row label="Merchant" value={result.title} />
+                <Row label="Total" value={result.amount ? formatVnd(result.amount) : null} />
+                <Row label="Date" value={result.date ? formatDate(result.date) : null} />
+                <Row label="Category" value={result.category ? CATEGORY_LABEL[result.category] : null} missing="Choose it next" />
+                <Row label="Account" value={result.account ? ACCOUNT_LABEL[result.account] : null} missing="Choose it next" />
+                <Row label="Items read" value={String(result.itemCount)} />
+              </dl>
+              {result.flags.length > 0 && (
+                <div className="mt-3">
+                  <Alert tone="info">
+                    <p className="font-medium">Please double-check:</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                      {result.flags.map((f) => (
+                        <li key={f}>{f}</li>
+                      ))}
+                    </ul>
+                  </Alert>
+                </div>
+              )}
+              <div className="mt-4 grid grid-cols-[1fr_auto] gap-2">
+                <button
+                  type="button"
+                  onClick={() => file && openScanned({ suggestion: result, file })}
+                  className="h-10 rounded-xl bg-accent-600 text-sm font-semibold text-white transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200"
+                >
+                  Review &amp; save
+                </button>
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="h-10 rounded-xl border border-ink-200 bg-white px-3 text-sm font-semibold text-accent-600 transition hover:bg-accent-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200"
+                >
+                  Scan another
+                </button>
+              </div>
+            </div>
           )}
         </div>
-      </section>
-
-      {result && (
-        <section className="space-y-4 rounded-2xl border border-ink-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div>
-            <h2 className="text-base font-semibold text-ink-900">Review extracted details</h2>
-            <p className="mt-1 text-sm text-ink-500">OCR can make mistakes. Check every field against the receipt before adding it.</p>
-          </div>
-
-          {result.status !== "ok" && (
-            <Alert>
-              OCR could not read this image{result.error ? `: ${result.error}` : "."} You can still enter the transaction details manually.
-            </Alert>
-          )}
-          {result.review_flags.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-              <p className="font-semibold">Please review these OCR checks</p>
-              <ul className="mt-1 list-disc space-y-1 pl-5">
-                {result.review_flags.map((flag, index) => (
-                  <li key={`${flag.field ?? "field"}-${index}`}>
-                    {[flag.field, flag.detail ?? flag.reason].filter(Boolean).join(": ") || "Check this receipt field"}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <form onSubmit={saveTransaction} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block text-sm font-medium text-ink-700">
-                Merchant / description
-                <input
-                  required
-                  minLength={2}
-                  maxLength={60}
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none focus:border-accent-500 focus:ring-4 focus:ring-accent-100"
-                />
-              </label>
-              <label className="block text-sm font-medium text-ink-700">
-                Total amount (VND)
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none focus:border-accent-500 focus:ring-4 focus:ring-accent-100"
-                />
-              </label>
-              <label className="block text-sm font-medium text-ink-700">
-                Date
-                <input
-                  required
-                  type="date"
-                  max={todayISO()}
-                  value={date}
-                  onChange={(event) => setDate(event.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none focus:border-accent-500 focus:ring-4 focus:ring-accent-100"
-                />
-              </label>
-              <label className="block text-sm font-medium text-ink-700">
-                Category
-                <select
-                  required
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value as CategoryId | "")}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none focus:border-accent-500 focus:ring-4 focus:ring-accent-100"
-                >
-                  <option value="" disabled>
-                    Choose a category
-                  </option>
-                  {EXPENSE_CATEGORIES.map((item) => (
-                    <option key={item} value={item}>
-                      {CATEGORY_LABEL[item]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block text-sm font-medium text-ink-700 sm:col-span-2">
-                Account
-                <select
-                  required
-                  value={account}
-                  onChange={(event) => setAccount(event.target.value as AccountId | "")}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none focus:border-accent-500 focus:ring-4 focus:ring-accent-100 sm:max-w-sm"
-                >
-                  <option value="" disabled>
-                    Choose an account
-                  </option>
-                  {ACCOUNTS.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            {result.ocr_text && (
-              <details className="rounded-xl border border-ink-200 px-4 py-3">
-                <summary className="cursor-pointer text-sm font-medium text-ink-700">Show recognized text</summary>
-                <pre className="mt-3 whitespace-pre-wrap break-words text-xs text-ink-600">{result.ocr_text}</pre>
-              </details>
-            )}
-
-            <div className="max-w-xs">
-              <Button type="submit" disabled={!canSave}>
-                Add reviewed transaction
-              </Button>
-            </div>
-          </form>
-        </section>
-      )}
+      </div>
     </div>
   );
 }

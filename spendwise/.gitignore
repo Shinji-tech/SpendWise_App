@@ -3,3 +3,10 @@ node_modules
 next-env.d.ts
 *.tsbuildinfo
 .env*.local
+
+# local database and uploaded receipts
+data/
+*.db
+*.db-wal
+*.db-shm
+.env

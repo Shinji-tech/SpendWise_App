@@ -1,121 +1,132 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { buildSeed, type Transaction } from "./data";
+import { api, ApiClientError } from "./api";
+import type { Transaction } from "./data";
 
 /**
- * Transactions live in localStorage so the app is fully interactive without a backend.
- * Swap `load` / `persist` and the three mutators for API calls later.
+ * Transactions live in the SQLite database and are loaded through the API for the
+ * logged-in user. The screens keep the same list in memory, so filtering, sorting and
+ * totals stay instant; every change is saved to the server first.
  */
-const KEY = "spendwise.transactions.v2";
-const LEGACY_KEY = "spendwise.transactions.v1";
 
 /** Fields the caller provides when creating a transaction. */
-export type NewTransaction = Pick<Transaction, "type" | "title" | "note" | "amount" | "date" | "category" | "account"> &
-  Partial<Pick<Transaction, "receipt">>;
-/** Fields that may change when editing. Setting `receipt: undefined` removes the receipt. */
-export type TransactionPatch = Partial<Omit<Transaction, "id" | "createdAt">>;
+export type NewTransaction = Pick<Transaction, "type" | "title" | "note" | "amount" | "date" | "category" | "account">;
+/** Fields that may change when editing. */
+export type TransactionPatch = Partial<Omit<Transaction, "id" | "createdAt" | "receipt">>;
+
+export type SaveResult = {
+  transaction: Transaction;
+  /** The transaction was saved, but the receipt file couldn't be. Show this to the user. */
+  receiptError?: string;
+};
 
 type Store = {
   transactions: Transaction[];
   ready: boolean;
+  /** Set when the list couldn't be loaded. */
+  error: string | null;
   now: Date;
-  addTransaction: (input: NewTransaction) => Transaction;
-  updateTransaction: (id: string, patch: TransactionPatch) => void;
-  deleteTransaction: (id: string) => void;
+  reload: () => Promise<void>;
+  addTransaction: (input: NewTransaction, file?: File | null) => Promise<SaveResult>;
+  updateTransaction: (
+    id: string,
+    patch: TransactionPatch,
+    receipt?: { file?: File | null; remove?: boolean },
+  ) => Promise<SaveResult>;
+  deleteTransaction: (id: string) => Promise<void>;
 };
 
 const Ctx = createContext<Store | null>(null);
 
-/** v1 had no accounts and a boolean receipt flag. Keep the user's own entries, drop the old demo rows. */
-function migrateLegacy(): Transaction[] | null {
+async function uploadReceipt(id: string, file: File): Promise<{ transaction?: Transaction; error?: string }> {
+  const form = new FormData();
+  form.append("file", file);
   try {
-    const raw = window.localStorage.getItem(LEGACY_KEY);
-    if (!raw) return null;
-    const old = JSON.parse(raw);
-    if (!Array.isArray(old)) return null;
-    return old
-      .filter((t) => typeof t?.id === "string" && !t.id.startsWith("seed-"))
-      .map((t) => {
-        const { hasReceipt, ...rest } = t;
-        return {
-          ...rest,
-          account: "cash",
-          status: "confirmed",
-          ...(hasReceipt ? { receipt: { name: "receipt.jpg", size: 0, kind: "image" } } : {}),
-        } as Transaction;
-      });
-  } catch {
-    return null;
+    const { transaction } = await api<{ transaction: Transaction }>(`/api/transactions/${id}/receipt`, { form });
+    return { transaction };
+  } catch (err) {
+    return { error: err instanceof ApiClientError ? err.message : "The receipt couldn't be uploaded." };
   }
 }
-
-function load(now: Date): Transaction[] {
-  try {
-    const raw = window.localStorage.getItem(KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed as Transaction[];
-    }
-  } catch {
-    /* fall through to seed */
-  }
-  return [...buildSeed(now), ...(migrateLegacy() ?? [])];
-}
-
-function persist(list: Transaction[]) {
-  try {
-    window.localStorage.setItem(KEY, JSON.stringify(list));
-  } catch {
-    /* storage unavailable: keep working in memory */
-  }
-}
-
-const newId = () =>
-  typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `t-${Date.now()}-${Math.random()}`;
 
 export function TransactionsProvider({ children }: { children: ReactNode }) {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [ready, setReady] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
 
-  useEffect(() => {
-    const current = new Date();
-    setNow(current);
-    const initial = load(current);
-    setTransactions(initial);
-    persist(initial);
-    setReady(true);
+  const reload = useCallback(async () => {
+    try {
+      const data = await api<{ transactions: Transaction[] }>("/api/transactions");
+      setTransactions(data.transactions);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Couldn't load your transactions.");
+    } finally {
+      setNow(new Date());
+      setReady(true);
+    }
   }, []);
 
-  const commit = useCallback((update: (prev: Transaction[]) => Transaction[]) => {
-    setTransactions((prev) => {
-      const next = update(prev);
-      persist(next);
-      return next;
-    });
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const upsert = useCallback((t: Transaction) => {
+    setTransactions((prev) => (prev.some((p) => p.id === t.id) ? prev.map((p) => (p.id === t.id ? t : p)) : [...prev, t]));
     setNow(new Date());
   }, []);
 
   const addTransaction = useCallback(
-    (input: NewTransaction) => {
-      const created: Transaction = { ...input, id: newId(), status: "confirmed", createdAt: Date.now() };
-      commit((prev) => [...prev, created]);
-      return created;
+    async (input: NewTransaction, file?: File | null): Promise<SaveResult> => {
+      const { transaction } = await api<{ transaction: Transaction }>("/api/transactions", { body: input });
+      let final = transaction;
+      let receiptError: string | undefined;
+      if (file) {
+        const res = await uploadReceipt(transaction.id, file);
+        if (res.transaction) final = res.transaction;
+        else receiptError = res.error;
+      }
+      upsert(final);
+      return { transaction: final, receiptError };
     },
-    [commit],
+    [upsert],
   );
 
   const updateTransaction = useCallback(
-    (id: string, patch: TransactionPatch) => commit((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t))),
-    [commit],
+    async (id: string, patch: TransactionPatch, receipt?: { file?: File | null; remove?: boolean }): Promise<SaveResult> => {
+      let { transaction: final } = await api<{ transaction: Transaction }>(`/api/transactions/${id}`, {
+        method: "PATCH",
+        body: patch,
+      });
+      let receiptError: string | undefined;
+      if (receipt?.file) {
+        const res = await uploadReceipt(id, receipt.file);
+        if (res.transaction) final = res.transaction;
+        else receiptError = res.error;
+      } else if (receipt?.remove) {
+        try {
+          final = (await api<{ transaction: Transaction }>(`/api/transactions/${id}/receipt`, { method: "DELETE" })).transaction;
+        } catch (err) {
+          receiptError = err instanceof ApiClientError ? err.message : "The receipt couldn't be removed.";
+        }
+      }
+      upsert(final);
+      return { transaction: final, receiptError };
+    },
+    [upsert],
   );
 
-  const deleteTransaction = useCallback((id: string) => commit((prev) => prev.filter((t) => t.id !== id)), [commit]);
+  const deleteTransaction = useCallback(async (id: string) => {
+    await api(`/api/transactions/${id}`, { method: "DELETE" });
+    setTransactions((prev) => prev.filter((t) => t.id !== id));
+    setNow(new Date());
+  }, []);
 
   const value = useMemo(
-    () => ({ transactions, ready, now, addTransaction, updateTransaction, deleteTransaction }),
-    [transactions, ready, now, addTransaction, updateTransaction, deleteTransaction],
+    () => ({ transactions, ready, error, now, reload, addTransaction, updateTransaction, deleteTransaction }),
+    [transactions, ready, error, now, reload, addTransaction, updateTransaction, deleteTransaction],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

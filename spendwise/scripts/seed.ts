@@ -1,0 +1,64 @@
+/**
+ * Creates a demo account with sample data, so you can log in right away.
+ *
+ *   npm run db:seed    adds the demo account if it doesn't exist (safe to run again)
+ *   npm run db:reset   deletes the demo account's data and re-creates it
+ *
+ * Accounts you register yourself start empty and are never touched by this script.
+ */
+import { buildSeed } from "../src/lib/data";
+import { getDb } from "../src/server/db";
+import { createTransaction } from "../src/server/transactions";
+import { hashPassword, newId } from "../src/server/security";
+
+const DEMO = { name: "Linh Nguyen", email: "demo@spendwise.app", password: "Demo1234" };
+
+async function main() {
+  const reset = process.argv.includes("--reset");
+  const db = getDb();
+
+  let user = db.prepare("SELECT id FROM users WHERE email = ?").get(DEMO.email) as { id: string } | undefined;
+  if (user && reset) {
+    db.prepare("DELETE FROM users WHERE id = ?").run(user.id); // cascades to sessions and transactions
+    user = undefined;
+  }
+  if (!user) {
+    const id = newId();
+    db.prepare("INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(
+      id,
+      DEMO.name,
+      DEMO.email,
+      await hashPassword(DEMO.password),
+      Date.now(),
+    );
+    user = { id };
+  }
+
+  const has = db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?").get(user.id) as { n: number };
+  if (has.n > 0) {
+    console.log(`Demo account already has ${has.n} transactions. Use "npm run db:reset" to start over.`);
+  } else {
+    const rows = buildSeed(new Date());
+    // Insert through the same function the API uses, so line items and receipt details are stored too.
+    db.transaction(() => {
+      for (const t of rows) {
+        const saved = createTransaction(
+          user!.id,
+          { type: t.type, title: t.title, note: t.note, amount: t.amount, date: t.date, category: t.category, account: t.account, status: t.status },
+          t.details,
+        );
+        db.prepare(
+          "UPDATE transactions SET receipt_name = ?, receipt_size = ?, receipt_kind = ?, created_at = ?, updated_at = ? WHERE id = ?",
+        ).run(t.receipt?.name ?? null, t.receipt?.size ?? null, t.receipt?.kind ?? null, t.createdAt, t.createdAt, saved.id);
+      }
+    })();
+    console.log(`Added ${rows.length} sample transactions.`);
+  }
+
+  console.log(`\nDemo login:\n  email:    ${DEMO.email}\n  password: ${DEMO.password}\n`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

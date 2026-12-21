@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useShell } from "@/components/AppShell";
 import Pagination from "@/components/transactions/Pagination";
@@ -23,6 +24,7 @@ import {
 export default function TransactionsPage() {
   const { transactions, now } = useTransactions();
   const { summary, openAdd, openEdit } = useShell();
+  const router = useRouter();
 
   const [filters, setFiltersState] = useState<Filters>(DEFAULT_FILTERS);
   const [sort, setSort] = useState<SortState>({ key: "date", dir: "desc" });
@@ -86,7 +88,7 @@ export default function TransactionsPage() {
             {transactions.length === 0 ? (
               <>
                 <p className="text-sm font-semibold text-ink-900">No transactions yet</p>
-                <p className="mt-1 text-sm text-ink-500">Record your first income or expense to see it here.</p>
+                <p className="mt-1 text-sm text-ink-500">Add your first income or expense. Your balance and charts will grow with your records.</p>
                 <button
                   type="button"
                   onClick={openAdd}
@@ -117,7 +119,12 @@ export default function TransactionsPage() {
               rows={rows}
               sort={sort}
               onSort={onSort}
-              onOpen={openEdit}
+              onOpen={(id) => {
+                // Posted transactions open their detail page; drafts open the editor until they are reviewed.
+                const t = transactions.find((x) => x.id === id);
+                if (t && t.status === "confirmed") router.push(`/transactions/${id}`);
+                else openEdit(id);
+              }}
               onCategory={(c: TransactionCategory) => setFilters({ ...filters, category: c })}
             />
             <div className="mt-3 flex flex-col items-start justify-between gap-3 border-t border-ink-200 px-5 pt-4 sm:flex-row sm:items-center">

@@ -1,5 +1,8 @@
 import { redirect } from "next/navigation";
+import { getCurrentUser } from "@/server/session";
 
-export default function Home() {
-  redirect("/login");
+export const dynamic = "force-dynamic";
+
+export default async function Home() {
+  redirect((await getCurrentUser()) ? "/dashboard" : "/login");
 }

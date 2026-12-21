@@ -1,13 +1,20 @@
-# SpendWise (frontend)
+# SpendWise
 
-Next.js 14 (App Router) + Tailwind CSS 3 + TypeScript.
+Personal expense manager. Next.js 14 (App Router) + Tailwind CSS 3 + TypeScript, with a real backend:
+**SQLite database**, **email + password login**, and a per-user transactions API with receipt upload.
 
 ## Run it
 
 ```bash
 npm install
+npm run db:seed  # creates data/spendwise.db and a demo account with sample data
 npm run dev      # http://localhost:3000
 ```
+
+Demo login: `demo@spendwise.app` / `Demo1234`. Accounts you register yourself start empty.
+`npm run db:reset` re-creates the demo account's data. The database and uploaded receipts live in `data/` (git-ignored). Copy `.env.example` to `.env.local` to move them.
+
+Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 API checks: auth, validation, isolation between users, receipts, request safety).
 
 ## Screens
 
@@ -18,10 +25,11 @@ npm run dev      # http://localhost:3000
 | `/forgot-password` | SpendWise · Web · Forgot password |
 | `/dashboard`       | SpendWise · Web · Dashboard       |
 | `/transactions`    | SpendWise · Web · Transaction (list, add and edit) |
-| `/scan-receipt`    | Upload a receipt image, review OCR suggestions, and add an expense |
+| `/transactions/:id` | SpendWise Web · Transaction Details (receipt, line items, category, edit, delete, download) |
+| `/scan-receipt`    | Photo → OCR → prefilled Add transaction drawer (needs the OCR service, see below) |
 | `/budgets`, `/goals`, … | Placeholders (not designed yet) |
 
-`/` redirects to `/login`.
+`/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
 ## What's interactive
 
@@ -38,47 +46,107 @@ npm run dev      # http://localhost:3000
 - **Add transaction** (expense or income) updates every figure live: totals, balance, category bars, chart, budgets, recent list
 - Search filters transactions as you type (press `/` to focus it)
 - Floating **advisor bubble** (bottom-right, also opened from the sidebar). `src/lib/advisor.ts` answers from your recorded numbers; replace `answerQuestion` with a real AI call when ready
-- Account menu with log out; unauthenticated visits redirect to `/login`
-- Dashboard accent colour is `accent` in `tailwind.config.ts` (blue, as in the design). Point it at the `brand` green to match the auth screens
-- Demo data lives in `src/lib/data.ts` and is stored in localStorage (`spendwise.transactions.v1`)
+- Account menu with log out (deletes the session on the server); logged-out visits redirect to `/login`
+- Dashboard accent colour is `accent` in `tailwind.config.ts` (green; the advisor bubble stays blue via `blue-*` classes)
+- Figures are computed in the browser from your transactions, which are loaded from the database. Budgets and Saving goals are still fixed sample values in `src/lib/data.ts` (they need their own tables later)
 
 ## Transactions
 
 - Filters: search, type, category, account and date (presets or a custom range). Clicking a category in the table filters by it. "Clear filters" resets everything
 - Sortable by date and amount, 10 records per page
-- Click a row (or focus it and press Enter) to edit. The same slide-over handles **Add** and **Edit**, and the top-bar "Add transaction" button opens it from any page
+- Click a posted transaction (or focus it and press Enter) to open its **detail page**: attached receipt (or a rebuilt preview when only the details were stored), line items, tax, discount, total, change category, **Download receipt**, Edit and Delete. Receipt drafts still open the editor
+- The same slide-over handles **Add** and **Edit**, and the top-bar "Add transaction" button opens it from any page
+- Deleting asks "Delete this transaction?" first; saving shows "Transaction saved · Your balance and budgets are up to date."
 - Receipt drafts (Needs review / Processing) are excluded from every total. Confirming one from the drawer posts it
-- Receipt attach accepts JPG, PNG or PDF up to 10 MB. Only the file name, type and size are stored in the browser; wire real upload to your backend
-- Storage key is `spendwise.transactions.v2`. Entries from v1 are migrated automatically
+- Receipt attach accepts JPG, PNG, WEBP or PDF up to 10 MB. The file is uploaded to the server and opened with **View receipt** (only its owner can open it)
+- Add, edit, confirm and delete are saved to the database before the screen updates; server errors are shown in the drawer
+- Earlier localStorage data is not migrated
 
-## Receipt OCR (Python + Next.js)
+## Backend
 
-The receipt scanner sends images through a Next.js server route to the FastAPI OCR service. Run both services in separate terminals from the `spendwise` folder.
+### Database (SQLite, `better-sqlite3`, plain SQL)
 
-```powershell
-# Terminal 1: Python OCR API
-Set-Location .\receipt_ocr
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m uvicorn api.app:app --reload --port 8000
+| Table            | Purpose |
+| ---------------- | ------- |
+| `users`          | name, unique email (case-insensitive), bcrypt password hash |
+| `sessions`       | one row per logged-in browser: SHA-256 of the cookie token, user, expiry (30 days) |
+| `password_resets`| SHA-256 of the reset token, user, expiry (1 h), used-at |
+| `transactions`   | one row per transaction, always tied to a `user_id`; amount is an integer in đồng; receipt metadata + stored file name; optional printed details (address, time, number, subtotal, tax, discount) |
+| `transaction_items` | line items of a receipt (name, quantity, unit price, total) |
 
-# Terminal 2: Next.js (from the spendwise folder)
+The schema is created automatically on first start. Later changes go into the `MIGRATIONS` list in `src/server/db.ts`.
+
+### API
+
+| Method & path | What it does |
+| ------------- | ------------ |
+| `POST /api/auth/register` | create account, log in |
+| `POST /api/auth/login` | log in (rate limited) |
+| `POST /api/auth/logout` | delete the session |
+| `GET /api/auth/me` | current user |
+| `POST /api/auth/forgot-password` | create a reset link (always answers 200) |
+| `POST /api/auth/reset-password` | set a new password with a reset token |
+| `GET/POST /api/transactions` | list / create, optionally with receipt `details` (address, time, number, subtotal, tax, discount, items) |
+| `GET /api/transactions/:id` | one transaction with its receipt details |
+| `PATCH/DELETE /api/transactions/:id` | edit / delete (404 if it isn't yours) |
+| `POST/GET/DELETE /api/transactions/:id/receipt` | upload / open / remove the receipt file |
+
+### Security notes
+
+- Passwords: bcrypt (cost 12). Login errors are identical for "no such email" and "wrong password", and take the same time
+- Session: random 256-bit token in an `httpOnly`, `SameSite=Lax` cookie (`Secure` automatically on https). The database stores only its hash, so a leaked database can't hijack sessions. Logout and password reset delete sessions on the server
+- Every API call checks the session and filters by `user_id`. Pages are protected twice: middleware (cookie present?) and the `(app)` layout (cookie valid in the database?)
+- Writes require a same-origin request and a JSON body; all input is validated on the server (amount, date, category/type, status rules)
+- Rate limits: login (per email+IP and per email), register, forgot/reset password
+- Receipts: type is checked from the file's real bytes (not its name), 10 MB cap, stored outside `public/`, served only to the owner with `nosniff`
+- Security headers set in `next.config.mjs`
+
+### Known limitations (before you deploy)
+
+- **Password reset emails aren't sent.** The reset link is printed in the server console. Connect an email service in `src/app/api/auth/forgot-password/route.ts`
+- Rate limiting is in memory (fine for one server; use Redis or the database for several)
+- SQLite is a file on disk: great for a single server or your own PC, but not for serverless hosts such as Vercel. Use a VPS/Docker with a volume, or move to Postgres
+- "Continue with Google" is still a placeholder
+- Budgets and Goals are fixed sample values; Analytics, Accounts and Settings are placeholders
+- Receipt scanning has only been tested against a stand-in OCR service (`npm run ocr:fake`), not against the real Python service
+- Set up HTTPS and back up `data/` when you host it
+
+## Receipt scanning (OCR)
+
+The OCR is the separate Python project `vietnamese_receipt_ocr` (PaddleOCR detection + VietOCR, FastAPI). SpendWise talks to it over HTTP:
+
+```
+browser ─ photo ─▶ POST /api/receipts/scan (SpendWise, login required)
+                        └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service, no login of its own)
+browser ◀─ suggested merchant / total / date / category / account / flags
+user checks them in the Add transaction drawer ─▶ Save ─▶ transaction + the photo are stored
+```
+
+Run both side by side:
+
+```bash
+# terminal 1: the OCR service (inside the vietnamese_receipt_ocr folder, with its virtual environment)
+uvicorn api.app:app --port 8000
+# terminal 2: SpendWise
 npm run dev
 ```
 
-Open `/scan-receipt` in SpendWise. The OCR service defaults to `http://127.0.0.1:8000`; set the server-side `OCR_API_URL` environment variable if it runs elsewhere. The Python service loads its OCR models on startup, which can take time on the first run; uploads return an error until it is ready. Image files up to 10 MB (JPG, PNG, WEBP, BMP) are supported for scanning. The app stores only the receipt filename, size, and type with the transaction; the uploaded image itself is not persisted.
+Set `OCR_API_URL` (default `http://localhost:8000`) and `OCR_TIMEOUT_MS` (default 120000) in `.env.local` if yours differs. No Python service handy? `npm run ocr:fake` starts a stand-in that always "reads" the same sample receipt, so you can try the screens.
 
-The Python API defaults to `paddle_vietocr`, whose optional dependencies and model weights may need to be installed/downloaded separately; see [receipt_ocr/README.md](./receipt_ocr/README.md) for engine setup and troubleshooting. Receipt extraction is a suggestion: the user must review and confirm the merchant, total, date, category, and account before the expense is saved.
-
-## Mock backend
-
-`src/lib/auth.ts` stores accounts and the session in `localStorage` so the whole flow works with no server.
-Swap its four functions (`registerUser`, `loginUser`, `requestPasswordReset`, `signOut`/`getSession`) for real API calls when you're ready.
+- The Scan receipt page shows whether the reader is ready, starting or offline, and gives friendly errors for unreadable photos
+- The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 10 MB checked by real file type, and forwards the photo under its own file name. Keep the OCR service on a private network or `localhost`
+- Everything the service returns is treated as untrusted: amounts must be positive whole numbers, dates real and not in the future, text is length-limited, and anything doubtful becomes "not found" instead of a guess. Raw OCR text and boxes are not sent to the browser
+- Category is guessed only from well-known merchants (Highlands, Grab, EVN, Uniqlo, …) and the account from the payment method; otherwise the field is left for the user. Nothing is saved until the user presses Save, and the receipt reader's own review flags are shown above the form
+- Scanned receipts are saved as normal confirmed transactions. The "Needs review / Processing" drafts in the sample data are not produced by scanning yet
+- `SMOKE_OCR_URL=http://localhost:8000 npm run test:api` (or `npm run test:scan`) adds the scan checks, with the stand-in service running
 
 ## Structure
 
 ```
 src/
-  app/            routes: register, login, forgot-password, and (app)/ for signed-in screens
-  components/     shell (AppShell, Sidebar), dashboard/, transactions/, auth pieces, icons
-  lib/            auth (mock), store, data, finance, transactions (filters), advisor, validators, format
+  app/            pages: login, register, forgot/reset-password, (app)/ for signed-in screens; api/ for the backend routes
+  components/     shell (AppShell, Sidebar), dashboard/, transactions/, auth/ forms, icons
+  lib/            api + auth (browser clients), store, data, finance, transactions (filters), advisor, validators, format
+  server/         database, sessions, password hashing, rate limiting, validation, receipts (server only)
+scripts/          seed.ts (demo data), api-smoke-test.mjs, fake-ocr-server.mjs
 ```

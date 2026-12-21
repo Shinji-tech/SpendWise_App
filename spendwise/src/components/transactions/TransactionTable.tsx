@@ -105,7 +105,7 @@ export default function TransactionTable({ rows, sort, onSort, onOpen, onCategor
               key={t.id}
               role="row"
               tabIndex={0}
-              aria-label={`${t.title}, ${amount}, ${formatDate(t.date)}. Press Enter to edit.`}
+              aria-label={`${t.title}, ${amount}, ${formatDate(t.date)}. Press Enter to open.`}
               onClick={() => onOpen(t.id)}
               onKeyDown={(e) => {
                 if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {

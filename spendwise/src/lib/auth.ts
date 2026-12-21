@@ -1,109 +1,49 @@
 /**
- * Mock auth layer for the SpendWise frontend.
- *
- * Accounts and the session live in the browser's localStorage so every screen
- * is fully interactive without a backend. Replace the bodies of these
- * functions with real API calls (keeping the signatures) when your backend is ready.
+ * Auth client for SpendWise. Talks to the real API routes under /api/auth.
+ * The session itself is an httpOnly cookie set by the server; JavaScript never sees the token.
  */
+import { api, ApiClientError } from "./api";
 
-const USERS_KEY = "spendwise.users";
-const SESSION_KEY = "spendwise.session";
-
-export type Session = { name: string; email: string };
-type StoredUser = Session & { passwordHash: string };
+export type Session = { id: string; name: string; email: string };
 
 export class AuthError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    public fields?: Record<string, string>,
+  ) {
     super(message);
     this.name = "AuthError";
   }
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function hash(value: string): Promise<string> {
-  if (typeof crypto === "undefined" || !crypto.subtle) return `plain:${value}`;
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-function readUsers(): StoredUser[] {
+async function call<T>(path: string, body: unknown): Promise<T> {
   try {
-    const raw = window.localStorage.getItem(USERS_KEY);
-    return raw ? (JSON.parse(raw) as StoredUser[]) : [];
-  } catch {
-    return [];
+    return await api<T>(path, { body, redirectOn401: false });
+  } catch (err) {
+    if (err instanceof ApiClientError) throw new AuthError(err.message, err.fields);
+    throw err;
   }
 }
 
-function writeUsers(users: StoredUser[]) {
-  try {
-    window.localStorage.setItem(USERS_KEY, JSON.stringify(users));
-  } catch {
-    throw new AuthError("Your browser blocked local storage, so we couldn't save your account.");
-  }
-}
-
-function setSession(session: Session) {
-  try {
-    window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  } catch {
-    /* ignore */
-  }
-}
-
-export function getSession(): Session | null {
-  try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    return raw ? (JSON.parse(raw) as Session) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function signOut() {
-  try {
-    window.localStorage.removeItem(SESSION_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
-export async function registerUser(input: {
-  name: string;
-  email: string;
-  password: string;
-}): Promise<Session> {
-  await sleep(800);
-  const email = input.email.trim().toLowerCase();
-  const users = readUsers();
-  if (users.some((u) => u.email === email)) {
-    throw new AuthError("An account with this email already exists. Try logging in instead.");
-  }
-  const session: Session = { name: input.name.trim(), email };
-  writeUsers([...users, { ...session, passwordHash: await hash(input.password) }]);
-  setSession(session);
-  return session;
+export async function registerUser(input: { name: string; email: string; password: string }): Promise<Session> {
+  const { user } = await call<{ user: Session }>("/api/auth/register", input);
+  return user;
 }
 
 export async function loginUser(input: { email: string; password: string }): Promise<Session> {
-  await sleep(700);
-  const email = input.email.trim().toLowerCase();
-  const user = readUsers().find((u) => u.email === email);
-  if (!user || user.passwordHash !== (await hash(input.password))) {
-    throw new AuthError("Incorrect email or password.");
-  }
-  const session: Session = { name: user.name, email: user.email };
-  setSession(session);
-  return session;
+  const { user } = await call<{ user: Session }>("/api/auth/login", input);
+  return user;
 }
 
-/**
- * Always resolves, whether or not the email has an account, so the screen never
- * reveals which emails are registered. Wire this to your real reset endpoint.
- */
-export async function requestPasswordReset(_email: string): Promise<void> {
-  await sleep(800);
+export async function signOut(): Promise<void> {
+  await api("/api/auth/logout", { method: "POST", body: {}, redirectOn401: false });
+}
+
+/** The server answers the same way whether or not the email has an account. */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await call("/api/auth/forgot-password", { email });
+}
+
+export async function resetPassword(input: { token: string; password: string }): Promise<void> {
+  await call("/api/auth/reset-password", input);
 }
