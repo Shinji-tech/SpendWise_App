@@ -30,7 +30,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/scan-receipt/:id` | SpendWise · Web · Receipt review (check the original, correct fields, confirm or discard a scanned draft) |
 | `/budgets`          | SpendWise · Web · Budgets (monthly limit per category, Create / Edit / Delete budget, empty and over-budget states) |
 | `/goals`            | SpendWise · Web · Goals (saving goals, Add savings, Create / Edit / Delete goal, empty state) |
-| `/analytics`, `/accounts`, `/settings` | Placeholders (updated in the next steps) |
+| `/analytics`        | SpendWise · Web · Analytics (month selector, category breakdown, income vs. expenses, month-to-month comparison, top merchants) |
+| `/accounts`, `/settings` | Placeholders (updated in the next steps) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
@@ -74,6 +75,16 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - **Create budget** only offers categories that don't have a budget yet; **Edit budget** changes the limit (the category is fixed) and can delete the budget. Deleting never touches transactions
 - Budgets are saved per user in the database (`budgets` table, migration 4). **New accounts start with no budgets** (the Dashboard and Advisor handle that); `npm run db:seed` adds the 5 demo budgets to the demo account
 - The Dashboard's Budget usage card and "Budget remaining" tile now read these saved budgets, and so does the Advisor
+
+## Analytics
+
+- Everything is computed in the browser from your **confirmed** transactions (`src/lib/analytics.ts`); receipt drafts never count
+- The month selector lists the current month plus every earlier month that has confirmed transactions. The current month is "month to date" (e.g. `1–16 Dec`), earlier months are complete
+- **Category breakdown**: donut of that month's expenses, shares to one decimal (e.g. Housing 69.4%), with the amounts. Hover or focus a legend row to see its amount in the centre
+- **Income vs. expenses**: the previous month's total against the selected month
+- **Month-to-month comparison**: both months' income, expenses and net income, plus the expense change in đồng and percent. For the current month it says "so far" and that no full-month forecast is implied; if the previous month has no data it says so instead of comparing
+- **Top merchants**: expenses grouped by name (ignoring capitals and spacing), ranked by amount, top 10, with the category of each merchant's largest purchase
+- `npm run test:analytics` checks these calculations against the numbers in the Analytics design
 
 ## Goals
 

@@ -16,12 +16,34 @@ const TOP = 38;
 const BASE = 112;
 const X = [78, 242]; // previous month, this month
 
+export type ChartData = {
+  /** Axis labels: [earlier month, later month], e.g. ["Sep 2026", "Oct 2026"]. */
+  months: [string, string];
+  income: [number, number];
+  expenses: [number, number];
+  subtitle: string;
+  footnote: string;
+};
+
+/** The dashboard's chart: last month's total against this month so far. */
 export default function IncomeExpenseChart({ summary }: { summary: Summary }) {
+  return (
+    <IncomeExpenseChartView
+      data={{
+        months: [summary.prevMonthLabel, summary.monthLabel.replace(/^(\w{3})\w*/, "$1")],
+        income: [summary.prevIncome, summary.income],
+        expenses: [summary.prevExpenses, summary.expenses],
+        subtitle: `${summary.prevMonthLabel.split(" ")[0]} total → ${summary.monthLabel.split(" ")[0]} month to date`,
+        footnote: `${summary.monthLabel.split(" ")[0]} covers ${summary.rangeLabel.replace(/ \d{4}$/, "")}, not a completed month.`,
+      }}
+    />
+  );
+}
+
+export function IncomeExpenseChartView({ data, className = "" }: { data: ChartData; className?: string }) {
   const [hover, setHover] = useState<number | null>(null);
 
-  const months = [summary.prevMonthLabel, summary.monthLabel.replace(/^(\w{3})\w*/, "$1")];
-  const income = [summary.prevIncome, summary.income];
-  const expenses = [summary.prevExpenses, summary.expenses];
+  const { months, income, expenses } = data;
 
   const peak = Math.max(...income, ...expenses, 1);
   const niceMax = Math.max(2_000_000, Math.ceil(peak / 2_000_000) * 2_000_000);
@@ -32,10 +54,7 @@ export default function IncomeExpenseChart({ summary }: { summary: Summary }) {
   const tipLeft = hover === null ? 0 : (X[hover] / W) * 100;
 
   return (
-    <Card
-      title="Monthly income vs. expenses"
-      subtitle={`${summary.prevMonthLabel.split(" ")[0]} total → ${summary.monthLabel.split(" ")[0]} month to date`}
-    >
+    <Card title="Monthly income vs. expenses" subtitle={data.subtitle} className={className}>
       <ul className="mb-1 flex items-center gap-3 text-xs text-ink-700">
         <li className="flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full" style={{ background: INCOME }} />
@@ -138,9 +157,7 @@ export default function IncomeExpenseChart({ summary }: { summary: Summary }) {
         </tbody>
       </table>
 
-      <p className="mt-1 text-[11px] text-ink-500">
-        {summary.monthLabel.split(" ")[0]} covers {summary.rangeLabel.replace(/ \d{4}$/, "")}, not a completed month.
-      </p>
+      <p className="mt-1 text-[11px] text-ink-500">{data.footnote}</p>
     </Card>
   );
 }
