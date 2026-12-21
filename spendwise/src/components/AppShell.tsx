@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { signOut, type Session } from "@/lib/auth";
 import { summarize, type Summary } from "@/lib/finance";
+import { useBudgets } from "@/lib/budgets-store";
 import { useTransactions } from "@/lib/store";
 import { MenuIcon, PlusIcon } from "./app-icons";
 import TransactionDrawer, { type DrawerMode, type Prefill } from "./transactions/TransactionDrawer";
@@ -15,7 +16,15 @@ import { CheckIcon } from "./icons";
 
 export default function AppShell({ children, user }: { children: ReactNode; user: Session }) {
   const router = useRouter();
-  const { transactions, ready, error, reload, now } = useTransactions();
+  const tx = useTransactions();
+  const bud = useBudgets();
+  const { transactions, now } = tx;
+  const budgets = bud.budgets;
+  const ready = tx.ready && bud.ready;
+  const error = tx.error ?? bud.error;
+  const reload = useCallback(async () => {
+    await Promise.all([tx.reload(), bud.reload()]);
+  }, [tx.reload, bud.reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const session = user; // checked on the server in (app)/layout.tsx
   const [navOpen, setNavOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerMode | null>(null);
@@ -40,7 +49,7 @@ export default function AppShell({ children, user }: { children: ReactNode; user
     toastTimer.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const summary = useMemo(() => summarize(transactions, now), [transactions, now]);
+  const summary = useMemo(() => summarize(transactions, now, budgets), [transactions, now, budgets]);
   const firstName = session.name.trim().split(/\s+/)[0] || "there";
   const openAdd = useCallback(() => setDrawer({ kind: "add" }), []);
   const openEdit = useCallback((id: string) => setDrawer({ kind: "edit", id }), []);

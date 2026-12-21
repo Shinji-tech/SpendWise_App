@@ -307,6 +307,69 @@ await test("logout kills the session on the server, even for a copied cookie", a
   assert.equal((await replay.call("GET", "/api/auth/me")).status, 401);
 });
 
+console.log("\nBudgets");
+{
+  const BA = client();
+  const BB = client();
+  await BA.call("POST", "/api/auth/register", { json: { name: "Budget A", email: `ba-${uniq()}@test.dev`, password: pass } });
+  await BB.call("POST", "/api/auth/register", { json: { name: "Budget B", email: `bb-${uniq()}@test.dev`, password: pass } });
+  let bid;
+  await test("budgets require login (401)", async () => {
+    assert.equal((await client().call("GET", "/api/budgets")).status, 401);
+    assert.equal((await client().call("POST", "/api/budgets", { json: { category: "food", limit: 1000 } })).status, 401);
+  });
+  await test("a new account starts with no budgets", async () => {
+    const r = await BA.call("GET", "/api/budgets");
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.budgets, []);
+  });
+  await test("create a budget", async () => {
+    const r = await BA.call("POST", "/api/budgets", { json: { category: "food", limit: 200000 } });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.budget.category, "food");
+    assert.equal(r.body.budget.limit, 200000);
+    bid = r.body.budget.id;
+  });
+  await test("validation: bad limit, bad category, income is not budgetable", async () => {
+    for (const limit of [0, -5, 1.5, "100", null, 1e12]) {
+      assert.equal((await BA.call("POST", "/api/budgets", { json: { category: "transport", limit } })).status, 400, `limit ${limit}`);
+    }
+    for (const category of ["income", "nope", "", null, 5]) {
+      assert.equal((await BA.call("POST", "/api/budgets", { json: { category, limit: 1000 } })).status, 400, `category ${category}`);
+    }
+  });
+  await test("only one budget per category (400 with a clear message)", async () => {
+    const r = await BA.call("POST", "/api/budgets", { json: { category: "food", limit: 5000 } });
+    assert.equal(r.status, 400);
+    assert.match(r.body.error, /already have a budget/);
+    assert.equal((await BA.call("GET", "/api/budgets")).body.budgets.length, 1);
+  });
+  await test("edit the limit; the category can't be changed", async () => {
+    const r = await BA.call("PATCH", `/api/budgets/${bid}`, { json: { limit: 250000, category: "housing" } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.budget.limit, 250000);
+    assert.equal(r.body.budget.category, "food");
+    assert.equal((await BA.call("PATCH", `/api/budgets/${bid}`, { json: { limit: 0 } })).status, 400);
+  });
+  await test("another user can't see, edit or delete my budget, and can use the same category", async () => {
+    assert.deepEqual((await BB.call("GET", "/api/budgets")).body.budgets, []);
+    assert.equal((await BB.call("GET", `/api/budgets/${bid}`)).status, 404);
+    assert.equal((await BB.call("PATCH", `/api/budgets/${bid}`, { json: { limit: 1 } })).status, 404);
+    assert.equal((await BB.call("DELETE", `/api/budgets/${bid}`)).status, 404);
+    assert.equal((await BB.call("POST", "/api/budgets", { json: { category: "food", limit: 99000 } })).status, 201);
+    assert.equal((await BA.call("GET", `/api/budgets/${bid}`)).body.budget.limit, 250000);
+  });
+  await test("cross-site budget writes are blocked (403)", async () => {
+    const r = await BA.call("POST", "/api/budgets", { json: { category: "shopping", limit: 1000 }, headers: { origin: "https://evil.example" } });
+    assert.equal(r.status, 403);
+  });
+  await test("delete a budget, then the category can be budgeted again", async () => {
+    assert.equal((await BA.call("DELETE", `/api/budgets/${bid}`)).status, 200);
+    assert.equal((await BA.call("GET", `/api/budgets/${bid}`)).status, 404);
+    assert.equal((await BA.call("POST", "/api/budgets", { json: { category: "food", limit: 100000 } })).status, 201);
+  });
+}
+
 // Optional: receipt scanning, against the fake OCR server (node scripts/fake-ocr-server.mjs) with OCR_API_URL pointed at it.
 if (process.env.SMOKE_OCR_URL) {
   const FAKE = process.env.SMOKE_OCR_URL;

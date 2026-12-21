@@ -57,12 +57,13 @@ export function answerQuestion(question: string, s: Summary, now: Date): string 
   }
 
   if (has(q, ["budget", "limit", "over", "overspen", "remaining", "left"])) {
+    if (s.budgets.length === 0) return "You haven't set any budgets yet. Create one on the Budgets page and I can tell you how much is left in each category.";
     const overs = s.budgets.filter((b) => b.over > 0);
     const lines = overs.map((b) => `• ${CATEGORY_LABEL[b.category]}: ${formatVnd(b.over)} over its ${formatVnd(b.limit)} limit`);
     const head = overs.length
       ? `${overs.length === 1 ? "One budget is" : `${overs.length} budgets are`} over this month:\n${lines.join("\n")}`
       : "No budget is over its limit this month.";
-    return `${head}\n\nAcross all budgets you've used ${s.budgetUsedPct}% of ${formatVnd(s.totalLimit)}, leaving ${s.budgetRemaining < 0 ? `${formatVnd(s.budgetRemaining)} over` : formatVnd(s.budgetRemaining)}.`;
+    return `${head}\n\nAcross all budgets you've used ${s.budgetUsedPct}% of ${formatVnd(s.totalLimit)}, leaving ${s.budgetRemaining < 0 ? `${formatVnd(-s.budgetRemaining)} over` : formatVnd(s.budgetRemaining)}.`;
   }
 
   if (has(q, ["balance", "how much do i have", "net worth", "total money"])) {
@@ -87,7 +88,7 @@ export function answerQuestion(question: string, s: Summary, now: Date): string 
 
   if (has(q, ["spend", "spent", "expense", "doing", "summary", "overview", "month", "hello", "hi ", "hey", "help"]) || q.trim() === "hi") {
     const top = s.byCategory[0];
-    return `In ${s.rangeLabel} you've earned ${formatVnd(s.income)} and spent ${formatVnd(s.expenses)}, leaving ${formatVnd(s.net)} ${s.net >= 0 ? "ahead" : "short"}.${top ? ` ${CATEGORY_LABEL[top.category]} is your biggest cost at ${formatVnd(top.amount)}.` : ""}\nBudgets: ${s.budgetUsedPct}% used, ${s.budgetRemaining >= 0 ? `${formatVnd(s.budgetRemaining)} remaining` : `${formatVnd(s.budgetRemaining)} over`}.`;
+    return `In ${s.rangeLabel} you've earned ${formatVnd(s.income)} and spent ${formatVnd(s.expenses)}, leaving ${formatVnd(s.net)} ${s.net >= 0 ? "ahead" : "short"}.${top ? ` ${CATEGORY_LABEL[top.category]} is your biggest cost at ${formatVnd(top.amount)}.` : ""}\n${s.budgets.length ? `\nBudgets: ${s.budgetUsedPct}% used, ${s.budgetRemaining >= 0 ? `${formatVnd(s.budgetRemaining)} remaining` : `${formatVnd(-s.budgetRemaining)} over`}.` : ""}`;
   }
 
   return "I can answer questions about your spending, budgets, balance, income and saving goals. Try one of the suggestions below.";

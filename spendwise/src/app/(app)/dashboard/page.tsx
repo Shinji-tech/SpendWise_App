@@ -12,6 +12,7 @@ import { formatSignedVnd, formatVnd } from "@/lib/format";
 export default function DashboardPage() {
   const { summary: s, firstName } = useShell();
   const overBudget = s.budgetRemaining < 0;
+  const noBudgets = s.budgets.length === 0;
 
   return (
     <div className="space-y-4">
@@ -36,9 +37,9 @@ export default function DashboardPage() {
         <StatCard label="Balance" value={formatVnd(s.balance)} note={`All accounts · ${formatSignedVnd(s.net)} this month`} />
         <StatCard
           label={overBudget ? "Over budget" : "Budget remaining"}
-          value={formatVnd(s.budgetRemaining)}
+          value={noBudgets ? "No budgets yet" : formatVnd(overBudget ? -s.budgetRemaining : s.budgetRemaining)}
           tone={overBudget ? "negative" : "default"}
-          note={`${formatVnd(s.totalLimit)} combined monthly limit`}
+          note={noBudgets ? "Set limits on the Budgets page" : `${formatVnd(s.totalLimit)} combined monthly limit`}
         />
       </div>
 

@@ -28,7 +28,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/transactions/:id` | SpendWise Web · Transaction Details (receipt, line items, category, edit, delete, download) |
 | `/scan-receipt`    | SpendWise · Web · Scan receipt (upload, processing, failure; needs the OCR service, see below) |
 | `/scan-receipt/:id` | SpendWise · Web · Receipt review (check the original, correct fields, confirm or discard a scanned draft) |
-| `/budgets`, `/goals`, … | Placeholders (not designed yet) |
+| `/budgets`          | SpendWise · Web · Budgets (monthly limit per category, Create / Edit / Delete budget, empty and over-budget states) |
+| `/goals`, `/analytics`, `/accounts`, `/settings` | Placeholders (updated in the next steps) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
@@ -63,6 +64,16 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - Add, edit, confirm and delete are saved to the database before the screen updates; server errors are shown in the drawer
 - Earlier localStorage data is not migrated
 
+## Budgets
+
+- One monthly limit per category (Food & drinks, Transport, Shopping, Utilities, Housing, Other). It repeats every month; the page always shows the current month
+- **Spent** = this month's confirmed expenses in that category. Receipt drafts are excluded until confirmed
+- Status per card: **On track** (under 90%), **Near limit** (90-99%), **At limit** (exactly 100%), **Over budget** (above 100%). Each over-budget category gets a red banner
+- The summary card shows combined spent / combined limit and what remains, plus counts ("5 category budgets · 1 over budget · 1 at limit")
+- **Create budget** only offers categories that don't have a budget yet; **Edit budget** changes the limit (the category is fixed) and can delete the budget. Deleting never touches transactions
+- Budgets are saved per user in the database (`budgets` table, migration 4). **New accounts start with no budgets** (the Dashboard and Advisor handle that); `npm run db:seed` adds the 5 demo budgets to the demo account
+- The Dashboard's Budget usage card and "Budget remaining" tile now read these saved budgets, and so does the Advisor
+
 ## Backend
 
 ### Database (SQLite, `better-sqlite3`, plain SQL)
@@ -91,6 +102,8 @@ The schema is created automatically on first start. Later changes go into the `M
 | `GET /api/transactions/:id` | one transaction with its receipt details |
 | `PATCH/DELETE /api/transactions/:id` | edit / delete (404 if it isn't yours) |
 | `POST/GET/DELETE /api/transactions/:id/receipt` | upload / open / remove the receipt file |
+| `GET/POST /api/budgets` | list / create a budget `{category, limit}` (one per category) |
+| `GET/PATCH/DELETE /api/budgets/:id` | read / change the limit / delete (404 if it isn't yours) |
 
 ### Security notes
 

@@ -6,7 +6,8 @@
  *
  * Accounts you register yourself start empty and are never touched by this script.
  */
-import { buildSeed } from "../src/lib/data";
+import { buildSeed, DEMO_BUDGETS } from "../src/lib/data";
+import { createBudget, listBudgets } from "../src/server/budgets";
 import { getDb } from "../src/server/db";
 import { createTransaction } from "../src/server/transactions";
 import { hashPassword, newId } from "../src/server/security";
@@ -53,6 +54,11 @@ async function main() {
       }
     })();
     console.log(`Added ${rows.length} sample transactions.`);
+  }
+
+  if (listBudgets(user.id).length === 0) {
+    for (const b of DEMO_BUDGETS) createBudget(user.id, b.category, b.limit);
+    console.log(`Added ${DEMO_BUDGETS.length} sample budgets.`);
   }
 
   console.log(`\nDemo login:\n  email:    ${DEMO.email}\n  password: ${DEMO.password}\n`);
