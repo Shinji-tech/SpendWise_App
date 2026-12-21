@@ -1,4 +1,5 @@
-import { CATEGORY_LABEL, GOALS, type CategoryId } from "./data";
+import { CATEGORY_LABEL, type CategoryId, type Goal } from "./data";
+import { goalProgress } from "./goals";
 import { formatDate, formatVnd, percent } from "./format";
 import type { Summary } from "./finance";
 
@@ -26,7 +27,7 @@ const CATEGORY_KEYWORDS: Record<Exclude<CategoryId, "other">, string[]> = {
 /** Matches a word that *starts with* a keyword, so "eat" doesn't fire on "create". */
 const has = (q: string, words: string[]) => words.some((w) => new RegExp(`\\b${w.trim()}`).test(q));
 
-export function answerQuestion(question: string, s: Summary, now: Date): string {
+export function answerQuestion(question: string, s: Summary, now: Date, goals: Goal[] = []): string {
   const q = question.toLowerCase();
 
   // A specific category: spend, share and budget status.
@@ -48,12 +49,14 @@ export function answerQuestion(question: string, s: Summary, now: Date): string 
   }
 
   if (has(q, ["goal", "saving", "save", "laptop", "emergency", "on track"])) {
-    return GOALS.map((g) => {
-      const due = new Date(g.due);
-      const monthsLeft = Math.max(1, Math.round((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24 * 30.4)));
-      const remaining = Math.max(0, g.target - g.saved);
-      return `${g.name}: ${formatVnd(g.saved)} of ${formatVnd(g.target)} (${percent(g.saved, g.target)}%), due ${formatDate(g.due)}. Setting aside about ${formatVnd(remaining / monthsLeft)} a month for ${monthsLeft} months gets you there.`;
-    }).join("\n\n") + `\n\nThis month you're ${s.net >= 0 ? "up" : "down"} ${formatVnd(s.net)}, so ${s.net > 0 ? "there's room to top these up." : "goals may need to wait."}`;
+    if (goals.length === 0) return "You haven't created any saving goals yet. Add one on the Goals page and I can tell you whether you're on track.";
+    return goals.map((raw) => {
+      const g = goalProgress(raw, now);
+      if (g.state === "reached") return `${g.name}: reached. You saved the full ${formatVnd(g.target)}.`;
+      const base = `${g.name}: ${formatVnd(g.saved)} of ${formatVnd(g.target)} (${g.pct}%), deadline ${formatDate(g.deadline)}.`;
+      if (g.state === "overdue") return `${base} The deadline has passed with ${formatVnd(g.left)} still to save. Move the deadline on the Goals page to get a monthly plan.`;
+      return `${base} Setting aside about ${formatVnd(g.suggested)} a month for ${g.monthsLeft} ${g.monthsLeft === 1 ? "month" : "months"} gets you there.`;
+    }).join("\n\n") + `\n\nThis month you're ${s.net >= 0 ? "up" : "down"} ${formatVnd(Math.abs(s.net))}, so ${s.net > 0 ? "there's room to top these up." : "goals may need to wait."}`;
   }
 
   if (has(q, ["budget", "limit", "over", "overspen", "remaining", "left"])) {

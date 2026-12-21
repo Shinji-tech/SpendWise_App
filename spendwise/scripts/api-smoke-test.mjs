@@ -370,6 +370,116 @@ console.log("\nBudgets");
   });
 }
 
+console.log("\nGoals");
+{
+  const GA = client();
+  const GB = client();
+  await GA.call("POST", "/api/auth/register", { json: { name: "Goal A", email: `ga-${uniq()}@test.dev`, password: pass } });
+  await GB.call("POST", "/api/auth/register", { json: { name: "Goal B", email: `gb-${uniq()}@test.dev`, password: pass } });
+  const future = new Date(Date.now() + 200 * 86400000).toISOString().slice(0, 10);
+  const past = new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10);
+  const ymd = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  let gid;
+  await test("goals require login (401)", async () => {
+    assert.equal((await client().call("GET", "/api/goals")).status, 401);
+    assert.equal((await client().call("POST", "/api/goals", { json: { name: "x1", target: 1000, deadline: future } })).status, 401);
+  });
+  await test("a new account starts with no goals", async () => {
+    assert.deepEqual((await GA.call("GET", "/api/goals")).body.goals, []);
+  });
+  await test("validation: name, target and deadline", async () => {
+    const ok = { name: "Laptop", target: 6000000, deadline: future };
+    for (const bad of [{ name: "" }, { name: "a" }, { name: "x".repeat(41) }, { name: 5 }, { target: 0 }, { target: -1 }, { target: 2.5 }, { target: "100" }, { target: 1e12 }, { deadline: "" }, { deadline: "2026-13-40" }, { deadline: past }, { deadline: "2101-01-01" }, { deadline: null }]) {
+      const r = await GA.call("POST", "/api/goals", { json: { ...ok, ...bad } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    assert.deepEqual((await GA.call("GET", "/api/goals")).body.goals, []);
+  });
+  await test("create a goal (starts at 0 saved)", async () => {
+    const r = await GA.call("POST", "/api/goals", { json: { name: "  Emergency   fund ", target: 6000000, deadline: future } });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.goal.name, "Emergency fund");
+    assert.equal(r.body.goal.saved, 0);
+    assert.equal(r.body.goal.contributionCount, 0);
+    gid = r.body.goal.id;
+  });
+  await test("add savings updates saved, count and first/last dates", async () => {
+    const a = await GA.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 750000, date: ymd(-40), note: "salary" } });
+    assert.equal(a.status, 201);
+    const b = await GA.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 250000, date: ymd(-5) } });
+    assert.equal(b.body.goal.saved, 1000000);
+    assert.equal(b.body.goal.contributionCount, 2);
+    assert.equal(b.body.goal.firstContributionDate, ymd(-40));
+    assert.equal(b.body.goal.lastContributionDate, ymd(-5));
+    const g = await GA.call("GET", `/api/goals/${gid}`);
+    assert.equal(g.body.contributions.length, 2);
+    assert.equal(g.body.contributions[0].date, ymd(-5)); // newest first
+  });
+  await test("savings validation: amount, date, note, and not more than what is left", async () => {
+    for (const bad of [{ amount: 0 }, { amount: -5 }, { amount: 1.5 }, { amount: "5" }, { date: ymd(10) }, { date: "nope" }, { note: "n".repeat(121) }, { amount: 5000001 }]) {
+      const r = await GA.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 1000, date: ymd(-1), ...bad } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+    const over = await GA.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 5000001, date: ymd(-1) } });
+    assert.match(over.body.error, /left to save/);
+    assert.equal((await GA.call("GET", `/api/goals/${gid}`)).body.goal.saved, 1000000);
+  });
+  await test("savings never touch transactions or balances", async () => {
+    const before = (await GA.call("GET", "/api/transactions")).body.transactions.length;
+    await GA.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 1000, date: ymd(-1) } });
+    assert.equal((await GA.call("GET", "/api/transactions")).body.transactions.length, before);
+  });
+  await test("edit: rename, retarget, move the deadline; target can't go below what's saved", async () => {
+    const low = await GA.call("PATCH", `/api/goals/${gid}`, { json: { target: 500000 } });
+    assert.equal(low.status, 400);
+    assert.match(low.body.error, /already saved/);
+    const r = await GA.call("PATCH", `/api/goals/${gid}`, { json: { name: "Rainy day", target: 8000000, deadline: ymd(300) } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.goal.name, "Rainy day");
+    assert.equal(r.body.goal.target, 8000000);
+    assert.equal(r.body.goal.saved, 1001000);
+    assert.equal((await GA.call("PATCH", `/api/goals/${gid}`, { json: { deadline: past } })).status, 400);
+  });
+  await test("another user can't see, change, save into or delete my goal", async () => {
+    assert.deepEqual((await GB.call("GET", "/api/goals")).body.goals, []);
+    assert.equal((await GB.call("GET", `/api/goals/${gid}`)).status, 404);
+    assert.equal((await GB.call("PATCH", `/api/goals/${gid}`, { json: { name: "Hacked" } })).status, 404);
+    assert.equal((await GB.call("POST", `/api/goals/${gid}/contributions`, { json: { amount: 1000, date: ymd(-1) } })).status, 404);
+    assert.equal((await GB.call("GET", `/api/goals/${gid}/contributions`)).status, 404);
+    assert.equal((await GB.call("DELETE", `/api/goals/${gid}`)).status, 404);
+    assert.equal((await GA.call("GET", `/api/goals/${gid}`)).body.goal.name, "Rainy day");
+  });
+  await test("cross-site goal writes are blocked (403)", async () => {
+    const r = await GA.call("POST", "/api/goals", { json: { name: "Evil", target: 1000, deadline: future }, headers: { origin: "https://evil.example" } });
+    assert.equal(r.status, 403);
+  });
+  await test("remove a saving; only through the goal it belongs to", async () => {
+    const list = (await GA.call("GET", `/api/goals/${gid}`)).body.contributions;
+    const big = list.find((c) => c.amount === 750000);
+    const other = (await GA.call("POST", "/api/goals", { json: { name: "Laptop", target: 3000000, deadline: future } })).body.goal;
+    assert.equal((await GA.call("DELETE", `/api/goals/${other.id}/contributions/${big.id}`)).status, 404);
+    assert.equal((await GB.call("DELETE", `/api/goals/${gid}/contributions/${big.id}`)).status, 404);
+    const r = await GA.call("DELETE", `/api/goals/${gid}/contributions/${big.id}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.body.goal.saved, 251000);
+    assert.equal(r.body.goal.contributionCount, 2);
+  });
+  await test("a goal can be filled exactly, then refuses more savings", async () => {
+    const g = (await GA.call("POST", "/api/goals", { json: { name: "Tiny", target: 50000, deadline: future } })).body.goal;
+    const a = await GA.call("POST", `/api/goals/${g.id}/contributions`, { json: { amount: 50000, date: ymd(-1) } });
+    assert.equal(a.body.goal.saved, 50000);
+    const b = await GA.call("POST", `/api/goals/${g.id}/contributions`, { json: { amount: 1, date: ymd(-1) } });
+    assert.equal(b.status, 400);
+    assert.match(b.body.error, /fully saved/);
+  });
+  await test("delete a goal removes it and its savings; other goals stay", async () => {
+    assert.equal((await GA.call("DELETE", `/api/goals/${gid}`)).status, 200);
+    assert.equal((await GA.call("GET", `/api/goals/${gid}`)).status, 404);
+    assert.equal((await GA.call("GET", `/api/goals/${gid}/contributions`)).status, 404);
+    assert.equal((await GA.call("GET", "/api/goals")).body.goals.length, 2);
+  });
+}
+
 // Optional: receipt scanning, against the fake OCR server (node scripts/fake-ocr-server.mjs) with OCR_API_URL pointed at it.
 if (process.env.SMOKE_OCR_URL) {
   const FAKE = process.env.SMOKE_OCR_URL;

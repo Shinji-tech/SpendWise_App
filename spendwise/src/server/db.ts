@@ -91,6 +91,29 @@ const MIGRATIONS: string[] = [
     UNIQUE (user_id, category)
   );
   `,
+
+  /* 5 — saving goals and the savings added to them. Savings are earmarks, not transactions: they never change a balance. */ `
+  CREATE TABLE goals (
+    id            TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    target_amount INTEGER NOT NULL CHECK (target_amount > 0),
+    deadline      TEXT NOT NULL,                 -- YYYY-MM-DD
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+  );
+  CREATE INDEX goals_user ON goals(user_id);
+  CREATE TABLE goal_contributions (
+    id         TEXT PRIMARY KEY,
+    goal_id    TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    amount     INTEGER NOT NULL CHECK (amount > 0),
+    date       TEXT NOT NULL,                    -- YYYY-MM-DD
+    note       TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX goal_contributions_goal ON goal_contributions(goal_id);
+  `,
 ];
 
 function migrate(db: Database.Database) {

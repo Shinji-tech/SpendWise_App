@@ -82,6 +82,19 @@ export const isDraft = (t: Pick<Transaction, "status">) => t.status !== "confirm
 /** A monthly limit for one expense category. Saved per user in the database. */
 export type Budget = { id: string; category: CategoryId; limit: number };
 
+/** One saving goal. `saved` is the sum of its contributions. */
+export type Goal = {
+  id: string;
+  name: string;
+  target: number;
+  deadline: string; // YYYY-MM-DD
+  saved: number;
+  contributionCount: number;
+  firstContributionDate: string | null;
+  lastContributionDate: string | null;
+};
+export type GoalContribution = { id: string; amount: number; date: string; note: string };
+
 /** Demo budgets (combined 4,500,000đ), used only by the seed script. New accounts start with none. */
 export const DEMO_BUDGETS: { category: CategoryId; limit: number }[] = [
   { category: "housing", limit: 3_000_000 },
@@ -91,12 +104,19 @@ export const DEMO_BUDGETS: { category: CategoryId; limit: number }[] = [
   { category: "transport", limit: 200_000 },
 ];
 
-export type Goal = { id: string; name: string; saved: number; target: number; due: string };
-
-export const GOALS: Goal[] = [
-  { id: "emergency", name: "Emergency fund", saved: 3_000_000, target: 6_000_000, due: "2027-01-31" },
-  { id: "laptop", name: "New laptop", saved: 1_200_000, target: 6_000_000, due: "2027-04-30" },
-];
+/** Demo goals for the seed script, relative to today so they never go stale. New accounts start with none. */
+export function buildDemoGoals(now: Date): { name: string; target: number; deadline: string; contributions: { amount: number; date: string }[] }[] {
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const monthEnd = (offset: number) => iso(new Date(now.getFullYear(), now.getMonth() + offset + 1, 0));
+  const fifth = (back: number) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 5);
+    return d > now ? new Date(now.getFullYear(), now.getMonth() - back - 1, 5) : d;
+  };
+  return [
+    { name: "Emergency fund", target: 6_000_000, deadline: monthEnd(3), contributions: [3, 2, 1, 0].map((b) => ({ amount: 750_000, date: iso(fifth(b)) })) },
+    { name: "New laptop", target: 6_000_000, deadline: monthEnd(7), contributions: [5, 4, 3, 2, 1, 0].map((b) => ({ amount: 200_000, date: iso(fifth(b)) })) },
+  ];
+}
 
 /** Balance before the first recorded transaction. */
 export const OPENING_BALANCE = 0;

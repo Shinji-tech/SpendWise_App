@@ -1,5 +1,10 @@
-import { GOALS } from "@/lib/data";
-import { formatDate, formatVnd, percent } from "@/lib/format";
+"use client";
+
+import Link from "next/link";
+import { useMemo } from "react";
+import { goalProgress } from "@/lib/goals";
+import { useGoals } from "@/lib/goals-store";
+import { formatDate, formatVnd } from "@/lib/format";
 import Card from "./Card";
 
 function Ring({ value }: { value: number }) {
@@ -28,24 +33,38 @@ function Ring({ value }: { value: number }) {
 }
 
 export default function SavingGoals({ className = "" }: { className?: string }) {
-  const earmarked = GOALS.reduce((acc, g) => acc + g.saved, 0);
+  const { goals } = useGoals();
+  const progress = useMemo(() => goals.map((g) => goalProgress(g, new Date())), [goals]);
+  const earmarked = goals.reduce((acc, g) => acc + g.saved, 0);
+  if (goals.length === 0) {
+    return (
+      <Card title="Saving goals" subtitle="No saving goals yet" action={{ label: "Create a goal", href: "/goals" }} className={className}>
+        <p className="text-sm text-ink-500">
+          Give your savings a purpose and track each milestone.{" "}
+          <Link href="/goals" className="font-semibold text-accent-600 hover:underline">
+            Create goal
+          </Link>
+        </p>
+      </Card>
+    );
+  }
   return (
     <Card
       title="Saving goals"
-      subtitle={`${formatVnd(earmarked)} earmarked within your bank balance`}
+      subtitle={`${formatVnd(earmarked)} earmarked within your balance`}
       action={{ label: "View goals", href: "/goals" }}
       className={className}
     >
       <ul className="flex h-full flex-col justify-around gap-3">
-        {GOALS.map((g) => (
+        {progress.slice(0, 3).map((g) => (
           <li key={g.id} className="flex items-center gap-3">
-            <Ring value={percent(g.saved, g.target)} />
+            <Ring value={g.pct} />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-ink-900">{g.name}</p>
               <p className="text-xs text-ink-700 tabular-nums">
                 {formatVnd(g.saved)} of {formatVnd(g.target)}
               </p>
-              <p className="text-xs text-ink-500">By {formatDate(g.due)}</p>
+              <p className="text-xs text-ink-500">By {formatDate(g.deadline)}</p>
             </div>
           </li>
         ))}

@@ -2,7 +2,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 const SECTIONS: Record<string, { title: string; blurb: string }> = {
-  goals: { title: "Goals", blurb: "Create saving goals and watch them fill up." },
   analytics: { title: "Analytics", blurb: "Trends and breakdowns across months." },
   accounts: { title: "Accounts", blurb: "Your bank accounts, cards and cash in one place." },
   settings: { title: "Settings", blurb: "Profile, currency and preferences." },
