@@ -2,12 +2,9 @@ import { getDb } from "./db";
 import { newId } from "./security";
 import { ApiError } from "./http";
 import { fail } from "./validation";
+import { getCategory } from "./categories";
 import type { Budget, CategoryId } from "@/lib/data";
 
-const BUDGET_CATEGORIES: CategoryId[] = ["food", "transport", "shopping", "utilities", "housing", "other"];
-const LABEL: Record<string, string> = {
-  food: "Food & drinks", transport: "Transport", shopping: "Shopping", utilities: "Utilities", housing: "Housing", other: "Other",
-};
 const MAX_LIMIT = 100_000_000_000;
 
 type Row = { id: string; category: CategoryId; limit_amount: number };
@@ -30,15 +27,17 @@ export function parseLimit(v: unknown): number {
   return n;
 }
 
-export function parseCategory(v: unknown): CategoryId {
-  if (typeof v !== "string" || !BUDGET_CATEGORIES.includes(v as CategoryId)) fail({ category: "Choose a category." });
+/** The category must be one of this user's expense categories (income can't be budgeted). */
+export function parseCategory(userId: string, v: unknown): CategoryId {
+  const c = typeof v === "string" ? getCategory(userId, v) : null;
+  if (!c || c.type !== "expense") fail({ category: "Choose an expense category." });
   return v as CategoryId;
 }
 
 export function createBudget(userId: string, category: CategoryId, limit: number): Budget {
   const db = getDb();
   if (db.prepare("SELECT 1 FROM budgets WHERE user_id = ? AND category = ?").get(userId, category)) {
-    fail({ category: `You already have a budget for ${LABEL[category] ?? category}. Edit it instead.` });
+    fail({ category: `You already have a budget for ${getCategory(userId, category)?.name ?? "that category"}. Edit it instead.` });
   }
   const id = newId();
   const now = Date.now();

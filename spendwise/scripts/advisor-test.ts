@@ -1,6 +1,6 @@
 /** Checks of the rule-based advisor against the Advisor design's example answers. Run: npm run test:advisor */
 import assert from "node:assert/strict";
-import type { Budget, Goal, Transaction } from "../src/lib/data";
+import { DEFAULT_CATEGORIES, type Budget, type Category, type Goal, type Transaction } from "../src/lib/data";
 import { answerQuestion, SUGGESTIONS, type AdvisorContext } from "../src/lib/advisor";
 import { summarize } from "../src/lib/finance";
 
@@ -27,7 +27,7 @@ const goal: Goal = { id: "g1", name: "Rainy day fund", target: 8_000_000, deadli
 
 const ctx = (over: Partial<AdvisorContext> & { b?: Budget[] } = {}): AdvisorContext => {
   const transactions = over.transactions ?? txns;
-  return { transactions, summary: summarize(transactions, now, over.b ?? budgets), goals: over.goals ?? [goal], now };
+  return { transactions, summary: summarize(transactions, now, over.b ?? budgets), goals: over.goals ?? [goal], categories: over.categories ?? DEFAULT_CATEGORIES, now };
 };
 const ask = (q: string, c = ctx()) => answerQuestion(q, c);
 
@@ -75,6 +75,17 @@ const checks: [string, () => void][] = [
       assert.ok(a.length > 10, q);
       assert.doesNotMatch(a, /NaN|undefined|Infinity/, q);
     }
+  }],
+  ["a custom category is found by its name, and a renamed built-in one by its new name", () => {
+    const custom: Category[] = [...DEFAULT_CATEGORIES.filter((c) => c.id !== "shopping"), { id: "shopping", name: "Gadgets", type: "expense", icon: "bag" }, { id: "x1", name: "Pets", type: "expense", icon: "heart" }];
+    const t2 = [...txns, t("20", "expense", "Pet shop", 120_000, "2026-10-08", "x1")];
+    const a = answerQuestion("How much did I spend on pets this month?", { ...ctx({ transactions: t2, categories: custom }), summary: summarize(t2, now, budgets) });
+    assert.match(a, /120,000đ on Pets in October/);
+    assert.match(answerQuestion("how much on gadgets", ctx({ categories: custom })), /Gadgets/);
+  }],
+  ["a merged-away category is no longer matched (honest fallback, not a made-up number)", () => {
+    const noFood = DEFAULT_CATEGORIES.filter((c) => c.id !== "food");
+    assert.doesNotMatch(answerQuestion("How much did I spend on food this month?", ctx({ categories: noFood })), /Food & drinks/);
   }],
   ["unknown question gets an honest fallback", () => assert.match(ask("What's the weather like?"), /can't answer that from your records/)],
   ["odd input never produces NaN/undefined", () => {

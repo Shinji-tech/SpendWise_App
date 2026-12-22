@@ -88,3 +88,8 @@ export function deleteReceiptFile(userId: string, stored: string | null) {
   const full = resolveStored(userId, stored);
   if (full && fs.existsSync(full)) fs.rmSync(full, { force: true });
 }
+
+/** Deletes every stored receipt file of one user (used when the account is deleted). */
+export function deleteAllReceipts(userId: string) {
+  fs.rmSync(userDir(userId), { recursive: true, force: true });
+}

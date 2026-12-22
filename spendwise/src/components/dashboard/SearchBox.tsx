@@ -1,7 +1,7 @@
 "use client";
 
+import { useCategories } from "@/lib/categories-store";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CATEGORY_LABEL } from "@/lib/data";
 import { formatDate, formatSignedVnd } from "@/lib/format";
 import { useTransactions } from "@/lib/store";
 import { CloseIcon, SearchIcon } from "../app-icons";
@@ -9,6 +9,7 @@ import { CategoryIcon } from "./categoryIcon";
 
 /** Live search across the user's transactions (title, note, category, amount). */
 export default function SearchBox() {
+  const { nameOf } = useCategories();
   const { transactions } = useTransactions();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -20,9 +21,9 @@ export default function SearchBox() {
     if (!q) return [];
     return transactions
       .filter((t) => t.status === "confirmed")
-      .filter((t) => `${t.title} ${t.note} ${CATEGORY_LABEL[t.category]} ${t.amount}`.toLowerCase().includes(q))
+      .filter((t) => `${t.title} ${t.note} ${nameOf(t.category)} ${t.amount}`.toLowerCase().includes(q))
       .sort((a, b) => (a.date < b.date ? 1 : -1));
-  }, [q, transactions]);
+  }, [q, transactions, nameOf]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -96,7 +97,7 @@ export default function SearchBox() {
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-ink-900">{t.title}</p>
                       <p className="truncate text-xs text-ink-500">
-                        {formatDate(t.date)} · {CATEGORY_LABEL[t.category]}
+                        {formatDate(t.date)} · {nameOf(t.category)}
                       </p>
                     </div>
                     <span className={`text-sm font-semibold tabular-nums ${t.type === "expense" ? "text-red-600" : "text-emerald-600"}`}>

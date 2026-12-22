@@ -8,6 +8,7 @@ import TransactionFilters from "@/components/transactions/TransactionFilters";
 import TransactionTable from "@/components/transactions/TransactionTable";
 import type { TransactionCategory } from "@/lib/data";
 import { useAccounts } from "@/lib/accounts-store";
+import { useCategories } from "@/lib/categories-store";
 import { formatVnd } from "@/lib/format";
 import { useTransactions } from "@/lib/store";
 import {
@@ -25,6 +26,7 @@ import {
 export default function TransactionsPage() {
   const { transactions, now } = useTransactions();
   const { accounts, nameOf } = useAccounts();
+  const { nameOf: categoryName } = useCategories();
   const params = useSearchParams();
   const { summary, openAdd } = useShell();
   const router = useRouter();
@@ -42,7 +44,7 @@ export default function TransactionsPage() {
     setPage(1);
   };
 
-  const sorted = useMemo(() => sortTransactions(applyFilters(transactions, filters, now, nameOf), sort), [transactions, filters, now, sort, nameOf]);
+  const sorted = useMemo(() => sortTransactions(applyFilters(transactions, filters, now, nameOf, categoryName), sort), [transactions, filters, now, sort, nameOf, categoryName]);
   const counts = countRecords(sorted);
   const pageCount = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const current = Math.min(page, pageCount);

@@ -6,6 +6,7 @@ import { signOut, type Session } from "@/lib/auth";
 import { summarize, type Summary } from "@/lib/finance";
 import { AdvisorProvider } from "@/lib/advisor-store";
 import { useAccounts } from "@/lib/accounts-store";
+import { useCategories } from "@/lib/categories-store";
 import { useBudgets } from "@/lib/budgets-store";
 import { useGoals } from "@/lib/goals-store";
 import { useTransactions } from "@/lib/store";
@@ -23,13 +24,14 @@ export default function AppShell({ children, user }: { children: ReactNode; user
   const bud = useBudgets();
   const gl = useGoals();
   const acc = useAccounts();
+  const cat = useCategories();
   const { transactions, now } = tx;
   const budgets = bud.budgets;
-  const ready = tx.ready && bud.ready && gl.ready && acc.ready;
-  const error = tx.error ?? bud.error ?? gl.error ?? acc.error;
+  const ready = tx.ready && bud.ready && gl.ready && acc.ready && cat.ready;
+  const error = tx.error ?? bud.error ?? gl.error ?? acc.error ?? cat.error;
   const reload = useCallback(async () => {
-    await Promise.all([tx.reload(), bud.reload(), gl.reload(), acc.reload()]);
-  }, [tx.reload, bud.reload, gl.reload, acc.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+    await Promise.all([tx.reload(), bud.reload(), gl.reload(), acc.reload(), cat.reload()]);
+  }, [tx.reload, bud.reload, gl.reload, acc.reload, cat.reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const session = user; // checked on the server in (app)/layout.tsx
   const [navOpen, setNavOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerMode | null>(null);
@@ -88,7 +90,7 @@ export default function AppShell({ children, user }: { children: ReactNode; user
   }
 
   return (
-    <AdvisorProvider context={{ transactions, summary, goals: gl.goals, now }}>
+    <AdvisorProvider context={{ transactions, summary, goals: gl.goals, categories: cat.categories, now }}>
       <div className="flex h-screen overflow-hidden bg-ink-100/60">
         {/* Sidebar: static on desktop, slide-over on mobile */}
         {navOpen && <div className="fixed inset-0 z-30 bg-ink-900/40 lg:hidden" onClick={() => setNavOpen(false)} aria-hidden="true" />}

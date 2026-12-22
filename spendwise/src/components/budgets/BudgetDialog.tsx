@@ -7,7 +7,8 @@ import MoneyInput from "@/components/MoneyInput";
 import { ChevronDownIcon, CloseIcon } from "@/components/app-icons";
 import { ApiClientError } from "@/lib/api";
 import { useBudgets } from "@/lib/budgets-store";
-import { CATEGORY_LABEL, EXPENSE_CATEGORIES, type CategoryId } from "@/lib/data";
+import { useCategories } from "@/lib/categories-store";
+import type { CategoryId } from "@/lib/data";
 import type { BudgetStatus } from "@/lib/finance";
 import { formatVnd } from "@/lib/format";
 
@@ -27,9 +28,10 @@ const selectCls =
 /** Create budget / Edit budget. One limit per category, per month. */
 export default function BudgetDialog({ editing, spentByCategory, monthLabel, onClose, onToast }: Props) {
   const { budgets, createBudget, updateBudget, deleteBudget } = useBudgets();
+  const { expense, nameOf } = useCategories();
   const uid = useId();
   const taken = new Set(budgets.map((b) => b.category));
-  const available = EXPENSE_CATEGORIES.filter((c) => !taken.has(c));
+  const available = expense.map((c) => c.id).filter((c) => !taken.has(c));
 
   const [category, setCategory] = useState<CategoryId | "">(editing?.category ?? (available.length === 1 ? available[0] : ""));
   const [limit, setLimit] = useState<number | null>(editing?.limit ?? null);
@@ -95,10 +97,10 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
     try {
       if (editing) {
         await updateBudget(editing.id, limit as number);
-        onToast("Budget updated", `${CATEGORY_LABEL[editing.category]} is now ${formatVnd(limit as number)} a month.`);
+        onToast("Budget updated", `${nameOf(editing.category)} is now ${formatVnd(limit as number)} a month.`);
       } else {
         await createBudget(category as CategoryId, limit as number);
-        onToast("Budget created", `${CATEGORY_LABEL[category as CategoryId]} is limited to ${formatVnd(limit as number)} a month.`);
+        onToast("Budget created", `${nameOf(category as CategoryId)} is limited to ${formatVnd(limit as number)} a month.`);
       }
       onClose();
     } catch (err) {
@@ -113,7 +115,7 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
     setDeleting(true);
     try {
       await deleteBudget(editing.id);
-      onToast("Budget deleted", `${CATEGORY_LABEL[editing.category]} no longer has a monthly limit. Your transactions are untouched.`);
+      onToast("Budget deleted", `${nameOf(editing.category)} no longer has a monthly limit. Your transactions are untouched.`);
       onClose();
     } catch (err) {
       setConfirmDelete(false);
@@ -173,7 +175,7 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
                 </option>
                 {(editing ? [editing.category] : available).map((c) => (
                   <option key={c} value={c}>
-                    {CATEGORY_LABEL[c]}
+                    {nameOf(c)}
                   </option>
                 ))}
               </select>
@@ -238,7 +240,7 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
       {confirmDelete && editing && (
         <ConfirmDialog
           title="Delete this budget?"
-          body={`${CATEGORY_LABEL[editing.category]} will no longer have a monthly limit. Your transactions are not affected.`}
+          body={`${nameOf(editing.category)} will no longer have a monthly limit. Your transactions are not affected.`}
           confirmLabel="Delete budget"
           busy={deleting}
           onConfirm={() => void onDelete()}

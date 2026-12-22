@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import AppShell from "@/components/AppShell";
 import { AccountsProvider } from "@/lib/accounts-store";
+import { CategoriesProvider } from "@/lib/categories-store";
 import { BudgetsProvider } from "@/lib/budgets-store";
 import { GoalsProvider } from "@/lib/goals-store";
 import { TransactionsProvider } from "@/lib/store";
@@ -20,7 +21,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       <BudgetsProvider>
         <GoalsProvider>
           <AccountsProvider>
-            <AppShell user={user}>{children}</AppShell>
+            <CategoriesProvider>
+              <AppShell user={user}>{children}</AppShell>
+            </CategoriesProvider>
           </AccountsProvider>
         </GoalsProvider>
       </BudgetsProvider>

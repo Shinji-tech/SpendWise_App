@@ -15,7 +15,7 @@ import { validateEmail, validateRequiredPassword } from "@/lib/validators";
 
 type Key = "email" | "password";
 
-export default function LoginForm() {
+export default function LoginForm({ notice }: { notice?: string }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const [values, setValues] = useState<Record<Key, string>>({ email: "", password: "" });
@@ -99,6 +99,7 @@ export default function LoginForm() {
           }
         />
 
+        {notice && !formError && <Alert tone="info">{notice}</Alert>}
         {formError && <Alert tone="error">{formError}</Alert>}
 
         <Button type="submit" loading={loading}>

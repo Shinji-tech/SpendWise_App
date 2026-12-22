@@ -1,12 +1,12 @@
 "use client";
 
 import {
-  CATEGORY_LABEL,
   type Transaction,
   type TransactionCategory,
   type TransactionStatus,
 } from "@/lib/data";
 import { useAccounts } from "@/lib/accounts-store";
+import { useCategories } from "@/lib/categories-store";
 import { formatDate, formatSignedVnd } from "@/lib/format";
 import type { SortKey, SortState } from "@/lib/transactions";
 import { ArrowUpIcon, ReceiptIcon } from "../app-icons";
@@ -75,6 +75,7 @@ type Props = {
 
 export default function TransactionTable({ rows, sort, onSort, onOpen, onCategory }: Props) {
   const { nameOf } = useAccounts();
+  const { nameOf: categoryName } = useCategories();
   return (
     <div role="table" aria-label="Transaction records">
       <div role="rowgroup" className="hidden lg:block">
@@ -133,10 +134,10 @@ export default function TransactionTable({ rows, sort, onSort, onOpen, onCategor
                     e.stopPropagation();
                     onCategory(t.category);
                   }}
-                  title={`Show only ${CATEGORY_LABEL[t.category]}`}
+                  title={`Show only ${categoryName(t.category)}`}
                   className="max-w-full truncate rounded px-0.5 text-left text-xs font-medium text-accent-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400"
                 >
-                  {CATEGORY_LABEL[t.category]}
+                  {categoryName(t.category)}
                 </button>
               </div>
 
@@ -161,7 +162,7 @@ export default function TransactionTable({ rows, sort, onSort, onOpen, onCategor
 
               {/* Compact meta line for small screens */}
               <div className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-11 text-xs text-ink-500 lg:hidden">
-                <span className="font-medium text-accent-600">{CATEGORY_LABEL[t.category]}</span>
+                <span className="font-medium text-accent-600">{categoryName(t.category)}</span>
                 <span aria-hidden="true">·</span>
                 <span>{formatDate(t.date)}</span>
                 <span aria-hidden="true">·</span>

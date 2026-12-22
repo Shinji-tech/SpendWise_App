@@ -1,5 +1,6 @@
 "use client";
 
+import { useCategories } from "@/lib/categories-store";
 import { useMemo, useState } from "react";
 import { useShell } from "@/components/AppShell";
 import CategoryDonut from "@/components/analytics/CategoryDonut";
@@ -7,7 +8,6 @@ import { AnalyticsIcon, ChevronDownIcon } from "@/components/app-icons";
 import Card from "@/components/dashboard/Card";
 import { IncomeExpenseChartView } from "@/components/dashboard/IncomeExpenseChart";
 import { analyze, monthChoices, type MonthStats } from "@/lib/analytics";
-import { CATEGORY_LABEL } from "@/lib/data";
 import { formatVnd } from "@/lib/format";
 import { useTransactions } from "@/lib/store";
 
@@ -50,6 +50,7 @@ function MonthBox({ m, so }: { m: MonthStats; so?: boolean }) {
 }
 
 export default function AnalyticsPage() {
+  const { nameOf } = useCategories();
   const { transactions, now } = useTransactions();
   const { openAdd } = useShell();
   const choices = useMemo(() => monthChoices(transactions, now), [transactions, now]);
@@ -162,7 +163,7 @@ export default function AnalyticsPage() {
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-ink-900">{m.name}</p>
                           <p className="text-xs text-ink-500">
-                            {CATEGORY_LABEL[m.category]} · {m.count} {m.count === 1 ? "transaction" : "transactions"}
+                            {nameOf(m.category)} · {m.count} {m.count === 1 ? "transaction" : "transactions"}
                           </p>
                         </div>
                       </div>

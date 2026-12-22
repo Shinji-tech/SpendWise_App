@@ -2,8 +2,6 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  CATEGORY_LABEL,
-  EXPENSE_CATEGORIES,
   isDraft,
   type AccountId,
   type Receipt,
@@ -13,6 +11,7 @@ import ConfirmDialog from "@/components/ConfirmDialog";
 import { ApiClientError } from "@/lib/api";
 import { formatBytes, formatDate, formatVnd, toISODate } from "@/lib/format";
 import { useAccounts } from "@/lib/accounts-store";
+import { useCategories } from "@/lib/categories-store";
 import { useTransactions } from "@/lib/store";
 import { ChevronDownIcon, CloseIcon, FileIcon, PaperclipIcon, TrashIcon } from "../app-icons";
 import Alert from "../Alert";
@@ -51,6 +50,7 @@ function Labeled({ label, htmlFor, error, children }: { label: string; htmlFor: 
 export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const { transactions, now, addTransaction, updateTransaction, deleteTransaction } = useTransactions();
   const { accounts } = useAccounts();
+  const { categories } = useCategories();
   const existing = mode.kind === "edit" ? transactions.find((t) => t.id === mode.id) : undefined;
   const editing = mode.kind === "edit";
   const draft = existing ? isDraft(existing) : false;
@@ -123,9 +123,13 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const displayAmount = digits ? Number(digits).toLocaleString("en-US") : "";
   const clearError = (k: keyof Errors) => setErrors((e) => (e[k] ? { ...e, [k]: undefined } : e));
 
+  // Only categories of the chosen kind are offered. Switching kind keeps the category if it still fits,
+  // picks the only one when there is exactly one (the usual single "Income"), or asks you to choose.
+  const choices = categories.filter((c) => c.type === type);
   function chooseType(next: "expense" | "income") {
     setType(next);
-    setCategory(next === "income" ? "income" : category === "income" ? "" : category);
+    const list = categories.filter((c) => c.type === next);
+    setCategory(list.some((c) => c.id === category) ? category : list.length === 1 && next === "income" ? list[0].id : "");
     clearError("category");
   }
 
@@ -168,7 +172,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
       note: note.trim(),
       amount: value,
       date,
-      category: (type === "income" ? "income" : category) as TransactionCategory,
+      category: category as TransactionCategory,
       account: account as AccountId,
     };
     try {
@@ -330,7 +334,6 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
               <select
                 id={`${uid}-category`}
                 value={category}
-                disabled={type === "income"}
                 onChange={(e) => {
                   setCategory(e.target.value as TransactionCategory);
                   clearError("category");
@@ -338,20 +341,14 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                 aria-invalid={!!errors.category}
                 className={`${inputCls} appearance-none pr-9 ${category ? "" : "text-ink-400"} ${errors.category ? "border-red-400" : "border-ink-200"}`}
               >
-                {type === "income" ? (
-                  <option value="income">{CATEGORY_LABEL.income}</option>
-                ) : (
-                  <>
-                    <option value="" disabled>
-                      Select category
-                    </option>
-                    {EXPENSE_CATEGORIES.map((c) => (
-                      <option key={c} value={c} className="text-ink-900">
-                        {CATEGORY_LABEL[c]}
-                      </option>
-                    ))}
-                  </>
-                )}
+                <option value="" disabled>
+                  Select category
+                </option>
+                {choices.map((c) => (
+                  <option key={c.id} value={c.id} className="text-ink-900">
+                    {c.name}
+                  </option>
+                ))}
               </select>
               <ChevronDownIcon className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-500" />
             </div>

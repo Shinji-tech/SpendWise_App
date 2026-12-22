@@ -7,6 +7,7 @@
  * Accounts you register yourself start empty and are never touched by this script.
  */
 import { buildDemoGoals, buildDemoTransfers, buildSeed, DEMO_BUDGETS } from "../src/lib/data";
+import { createDefaultCategories } from "../src/server/categories";
 import { createDefaultAccounts, createTransfer, listTransfers } from "../src/server/accounts";
 import { createBudget, listBudgets } from "../src/server/budgets";
 import { addContribution, createGoal, listGoals } from "../src/server/goals";
@@ -35,6 +36,7 @@ async function main() {
       Date.now(),
     );
     createDefaultAccounts(id);
+    createDefaultCategories(id);
     user = { id };
   }
   // Demo bank account: show the "ending 4826" detail from the Accounts design.

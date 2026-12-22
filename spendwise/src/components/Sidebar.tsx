@@ -50,7 +50,7 @@ export default function Sidebar({ onNavigate }: { onNavigate: () => void }) {
       <nav aria-label="Main" className="flex-1 space-y-0.5 overflow-y-auto px-2.5">
         {NAV.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href;
+          const active = pathname === item.href || pathname.startsWith(`${item.href}/`); // also its sub-pages, e.g. /accounts/abc
           return (
             <Link key={item.label} href={item.href} onClick={onNavigate} aria-current={active ? "page" : undefined} className={itemCls(active)}>
               <Icon className="h-[18px] w-[18px]" />

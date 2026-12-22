@@ -7,6 +7,7 @@
  * Uses throw-away accounts, so it is safe to run against your dev database.
  */
 import assert from "node:assert/strict";
+import { strFromU8, unzipSync } from "fflate";
 
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 let passed = 0;
@@ -24,10 +25,14 @@ async function test(name, fn) {
 }
 
 /** Minimal client that keeps a cookie jar. */
+let nextIp = 1;
 function client() {
   let cookie = "";
+  // Each client pretends to be its own visitor (the server reads x-forwarded-for), so the "10 sign-ups an hour per
+  // network" limit doesn't cap how many throw-away users the tests can create.
+  const ip = `10.7.${Math.floor(nextIp / 250)}.${(nextIp++ % 250) + 1}`;
   async function call(method, path, { json, form, headers = {} } = {}) {
-    const h = { ...headers };
+    const h = { "x-forwarded-for": ip, ...headers };
     if (cookie) h.cookie = cookie;
     if (json !== undefined) h["content-type"] = "application/json";
     const res = await fetch(BASE + path, {
@@ -123,8 +128,9 @@ await test("login works with the right password", async () => {
 });
 await test("login is rate limited after repeated failures (429)", async () => {
   const email = `rl-${uniq()}@test.dev`;
+  const same = client(); // one visitor trying again and again
   let last;
-  for (let i = 0; i < 7; i++) last = await client().call("POST", "/api/auth/login", { json: { email, password: "WrongPass1" } });
+  for (let i = 0; i < 7; i++) last = await same.call("POST", "/api/auth/login", { json: { email, password: "WrongPass1" } });
   assert.equal(last.status, 429);
   assert.ok(last.headers.get("retry-after"));
 });
@@ -512,6 +518,308 @@ console.log("\nAccounts and transfers");
     const h = { origin: "https://evil.example" };
     assert.equal((await A.call("POST", "/api/accounts", { json: { name: "Evil", kind: "cash" }, headers: h })).status, 403);
     assert.equal((await A.call("POST", "/api/transfers", { json: { from: "cash", to: "momo", amount: 1, date: today }, headers: h })).status, 403);
+  });
+}
+
+console.log("\nCategories");
+{
+  const A = client();
+  const B = client();
+  await A.call("POST", "/api/auth/register", { json: { name: "Cat A", email: `ca-${uniq()}@test.dev`, password: pass } });
+  await B.call("POST", "/api/auth/register", { json: { name: "Cat B", email: `cb-${uniq()}@test.dev`, password: pass } });
+  let pets, freelance, gadgets;
+  const ids = async (C) => (await C.call("GET", "/api/categories")).body.categories.map((c) => c.id);
+  await test("categories require login (401)", async () => {
+    assert.equal((await client().call("GET", "/api/categories")).status, 401);
+    assert.equal((await client().call("POST", "/api/categories", { json: { name: "x1", type: "expense", icon: "dots" } })).status, 401);
+    assert.equal((await client().call("POST", "/api/categories/merge", { json: {} })).status, 401);
+  });
+  await test("a new user starts with the 7 built-in categories (design order)", async () => {
+    const r = await A.call("GET", "/api/categories");
+    assert.deepEqual(r.body.categories.map((c) => [c.id, c.name, c.type, c.icon]), [
+      ["food", "Food & drinks", "expense", "coffee"], ["transport", "Transport", "expense", "car"], ["shopping", "Shopping", "expense", "bag"],
+      ["utilities", "Utilities", "expense", "bolt"], ["housing", "Housing", "expense", "home"], ["other", "Other", "expense", "dots"], ["income", "Income", "income", "income"],
+    ]);
+  });
+  await test("add an expense and an income category", async () => {
+    const p = await A.call("POST", "/api/categories", { json: { name: "  Pets ", type: "expense", icon: "heart" } });
+    assert.equal(p.status, 201);
+    assert.equal(p.body.category.name, "Pets");
+    pets = p.body.category.id;
+    const f = await A.call("POST", "/api/categories", { json: { name: "Freelance", type: "income", icon: "briefcase" } });
+    assert.equal(f.status, 201);
+    freelance = f.body.category.id;
+  });
+  await test("validation: name, type, icon; unique names ignoring capitals", async () => {
+    const bad = [
+      [{ name: "", type: "expense", icon: "dots" }, "name"], [{ name: "x".repeat(31), type: "expense", icon: "dots" }, "name"],
+      [{ name: "Ok", type: "both", icon: "dots" }, "type"], [{ name: "Ok", type: "expense", icon: "skull" }, "icon"], [{ name: "Ok", type: "expense" }, "icon"],
+      [{ name: "pets", type: "expense", icon: "dots" }, "name"], [{ name: "FOOD & DRINKS", type: "income", icon: "dots" }, "name"],
+    ];
+    for (const [json, field] of bad) {
+      const r = await A.call("POST", "/api/categories", { json });
+      assert.equal(r.status, 400, JSON.stringify(json));
+      assert.ok(r.body.fields?.[field], `${field} for ${JSON.stringify(json)}`);
+    }
+    assert.equal((await B.call("POST", "/api/categories", { json: { name: "Pets", type: "expense", icon: "dots" } })).status, 201); // another user may reuse a name
+  });
+  await test("edit name and icon; the type can't change; others can't touch it", async () => {
+    const r = await A.call("PATCH", `/api/categories/${pets}`, { json: { name: "Pet care", icon: "gift", type: "income" } });
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.body.category.name, r.body.category.icon, r.body.category.type], ["Pet care", "gift", "expense"]);
+    assert.equal((await A.call("PATCH", `/api/categories/${pets}`, { json: { name: "Food & drinks", icon: "gift" } })).status, 400);
+    assert.equal((await A.call("PATCH", `/api/categories/${pets}`, { json: { name: "Pet care", icon: "nope" } })).status, 400);
+    assert.equal((await B.call("PATCH", `/api/categories/${pets}`, { json: { name: "Mine", icon: "dots" } })).status, 404);
+    assert.equal((await B.call("GET", `/api/categories/${pets}`)).status, 404);
+    assert.ok(!(await ids(B)).includes(pets));
+    // a built-in one can be renamed too
+    assert.equal((await A.call("PATCH", "/api/categories/shopping", { json: { name: "Gadgets", icon: "bag" } })).body.category.name, "Gadgets");
+    gadgets = "shopping";
+  });
+  await test("transactions: own categories only, and the category must fit income vs expense", async () => {
+    assert.equal((await A.call("POST", "/api/transactions", { json: tx({ category: pets }) })).status, 201);
+    assert.equal((await A.call("POST", "/api/transactions", { json: tx({ type: "income", category: freelance, title: "Gig" }) })).status, 201);
+    assert.equal((await A.call("POST", "/api/transactions", { json: tx({ type: "income", category: "income", title: "Pay" }) })).status, 201);
+    for (const [json, why] of [[tx({ type: "income", category: pets }), "income with an expense category"], [tx({ type: "expense", category: freelance }), "expense with an income category"], [tx({ category: "nope" }), "unknown"], [tx({ category: "" }), "empty"]]) {
+      const r = await A.call("POST", "/api/transactions", { json });
+      assert.equal(r.status, 400, why);
+      assert.ok(r.body.fields.category, why);
+    }
+    assert.equal((await B.call("POST", "/api/transactions", { json: tx({ category: pets }) })).status, 400, "someone else's category id");
+  });
+  await test("budgets: custom expense categories yes, income or unknown no", async () => {
+    assert.equal((await A.call("POST", "/api/budgets", { json: { category: pets, limit: 300000 } })).status, 201);
+    assert.equal((await A.call("POST", "/api/budgets", { json: { category: freelance, limit: 1000 } })).status, 400);
+    assert.equal((await A.call("POST", "/api/budgets", { json: { category: "nope", limit: 1000 } })).status, 400);
+    const dup = await A.call("POST", "/api/budgets", { json: { category: pets, limit: 1000 } });
+    assert.match(dup.body.fields.category, /already have a budget for Pet care/);
+  });
+  await test("merge validation: unknown, same, different type", async () => {
+    const cases = [[{ from: "nope", into: pets }, "from"], [{ from: pets, into: "nope" }, "into"], [{ from: pets, into: pets }, "into"], [{ from: pets, into: freelance }, "into"], [{ from: freelance, into: "food" }, "into"]];
+    for (const [json, field] of cases) {
+      const r = await A.call("POST", "/api/categories/merge", { json: { ...json, dryRun: true } });
+      assert.equal(r.status, 400, JSON.stringify(json));
+      assert.ok(r.body.fields[field]);
+    }
+    assert.equal((await B.call("POST", "/api/categories/merge", { json: { from: pets, into: "food", dryRun: true } })).status, 400, "another user's category");
+  });
+  await test("merge review (dryRun) counts records and budgets and changes nothing", async () => {
+    await A.call("POST", "/api/transactions", { json: tx({ category: "food", amount: 10000 }) });
+    await A.call("POST", "/api/transactions", { json: tx({ category: "food", amount: 20000 }) });
+    await A.call("POST", "/api/budgets", { json: { category: "food", limit: 200000 } });
+    const r = await A.call("POST", "/api/categories/merge", { json: { from: "food", into: pets, dryRun: true, today } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.applied, false);
+    const m = r.body.merge;
+    assert.deepEqual([m.confirmedCount, m.confirmedAmount, m.draftCount, m.confirmedThisMonth], [2, 30000, 0, 2]);
+    assert.deepEqual([m.fromBudget, m.intoBudget, m.budgetOutcome], [200000, 300000, "removed"]);
+    assert.ok((await ids(A)).includes("food"));
+    assert.equal((await A.call("GET", "/api/transactions")).body.transactions.filter((t) => t.category === "food").length, 2);
+  });
+  if (process.env.SMOKE_OCR_URL) {
+    await test("merge review counts receipt drafts too", async () => {
+      const s = await A.call("POST", "/api/receipts/scan", { form: upload(PNG, "r.png") });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      const cat = s.body.transaction.category;
+      const m = (await A.call("POST", "/api/categories/merge", { json: { from: cat, into: cat === "other" ? "food" : "other", dryRun: true, today } })).body.merge;
+      assert.equal(m.draftCount, 1);
+    });
+  }
+  await test("merge moves everything, keeps the target's budget when both have one, and removes the source", async () => {
+    const r = await A.call("POST", "/api/categories/merge", { json: { from: "food", into: pets, today } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.applied, true);
+    assert.ok(!(await ids(A)).includes("food"));
+    const txs = (await A.call("GET", "/api/transactions")).body.transactions;
+    assert.equal(txs.filter((t) => t.category === "food").length, 0);
+    assert.ok(txs.filter((t) => t.category === pets).length >= 3);
+    const budgets = (await A.call("GET", "/api/budgets")).body.budgets;
+    assert.deepEqual(budgets.map((b) => [b.category, b.limit]), [[pets, 300000]]);
+    assert.equal((await A.call("POST", "/api/categories/merge", { json: { from: "food", into: pets, today } })).status, 400, "already merged");
+  });
+  await test("merge moves a budget over when only the source has one", async () => {
+    await A.call("POST", "/api/budgets", { json: { category: "transport", limit: 150000 } });
+    await A.call("POST", "/api/transactions", { json: tx({ category: "transport" }) });
+    assert.equal((await A.call("POST", "/api/categories/merge", { json: { from: "transport", into: "other", today } })).body.merge.budgetOutcome, "moves");
+    assert.deepEqual((await A.call("GET", "/api/budgets")).body.budgets.map((b) => [b.category, b.limit]).sort(), [["other", 150000], [pets, 300000]].sort());
+  });
+  await test("merging income categories works, and the other user is untouched", async () => {
+    assert.equal((await A.call("POST", "/api/categories/merge", { json: { from: freelance, into: "income", today } })).status, 200);
+    assert.equal((await A.call("GET", "/api/transactions")).body.transactions.find((t) => t.title === "Gig").category, "income");
+    assert.equal((await ids(B)).length, 8); // 7 built-in + their own "Pets"
+  });
+  if (process.env.SMOKE_OCR_URL) {
+    await test("after merging a category away, a scan falls back to Other and asks you to choose", async () => {
+      const s = await A.call("POST", "/api/receipts/scan", { form: upload(PNG, "r2.png") });
+      assert.equal(s.status, 201, JSON.stringify(s.body));
+      assert.ok((await ids(A)).includes(s.body.transaction.category), "the draft's category must exist");
+    });
+  }
+  await test("cross-site writes are blocked (403)", async () => {
+    assert.equal((await A.call("POST", "/api/categories", { json: { name: "Evil", type: "expense", icon: "dots" }, headers: { origin: "https://evil.example" } })).status, 403);
+  });
+}
+
+console.log("\nSettings: profile, preferences, export, delete");
+{
+  const mk = async (label) => {
+    const C = client();
+    const email = `${label}-${uniq()}@test.dev`;
+    const r = await C.call("POST", "/api/auth/register", { json: { name: `User ${label}`, email, password: pass } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    return { C, email };
+  };
+  const U = await mk("su");
+  const V = await mk("sv");
+  await test("settings need login (401)", async () => {
+    for (const [m, p] of [["GET", "/api/user"], ["PATCH", "/api/user"], ["DELETE", "/api/user"], ["PATCH", "/api/user/preferences"], ["GET", "/api/export"]]) {
+      assert.equal((await client().call(m, p, m === "GET" ? {} : { json: {} })).status, 401, `${m} ${p}`);
+    }
+  });
+  await test("profile: name, email, VND and English by default (no password hash ever returned)", async () => {
+    const r = await U.C.call("GET", "/api/user");
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.profile, { name: "User su", email: U.email, currency: "VND", language: "en" });
+    assert.ok(!JSON.stringify(r.body).includes("hash"));
+  });
+  await test("change the name: no password needed; validation", async () => {
+    const r = await U.C.call("PATCH", "/api/user", { json: { name: "  Linh Nguyen ", email: U.email } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.profile.name, "Linh Nguyen");
+    assert.equal((await U.C.call("GET", "/api/auth/me")).body.user.name, "Linh Nguyen");
+    for (const [json, field] of [[{ name: "", email: U.email }, "name"], [{ name: "A", email: U.email }, "name"], [{ name: "x".repeat(81), email: U.email }, "name"], [{ name: "Linh", email: "nope" }, "email"], [{ name: "Linh", email: "" }, "email"]]) {
+      const bad = await U.C.call("PATCH", "/api/user", { json });
+      assert.equal(bad.status, 400, JSON.stringify(json));
+      assert.ok(bad.body.fields[field]);
+    }
+  });
+  const newEmail = `new-${uniq()}@test.dev`;
+  await test("changing the email needs the current password (wrong/missing refused), and not someone else's email", async () => {
+    const none = await U.C.call("PATCH", "/api/user", { json: { name: "Linh", email: newEmail } });
+    assert.equal(none.status, 400);
+    assert.ok(none.body.fields.currentPassword);
+    const wrong = await U.C.call("PATCH", "/api/user", { json: { name: "Linh", email: newEmail, currentPassword: "WrongPass9" } });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.body.fields.currentPassword, /isn't right/);
+    const taken = await U.C.call("PATCH", "/api/user", { json: { name: "Linh", email: V.email, currentPassword: pass } });
+    assert.equal(taken.status, 400);
+    assert.match(taken.body.fields.email, /already exists/);
+    assert.equal((await U.C.call("GET", "/api/user")).body.profile.email, U.email, "nothing changed");
+  });
+  await test("with the right password the email changes (stored lower-case) and logging in follows it", async () => {
+    const r = await U.C.call("PATCH", "/api/user", { json: { name: "Linh", email: newEmail.toUpperCase(), currentPassword: pass } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.profile.email, newEmail);
+    assert.equal((await client().call("POST", "/api/auth/login", { json: { email: newEmail, password: pass } })).status, 200);
+    assert.equal((await client().call("POST", "/api/auth/login", { json: { email: U.email, password: pass } })).status, 401);
+    U.email = newEmail;
+  });
+  await test("confirming a password is limited to 5 wrong tries (429)", async () => {
+    const W = await mk("sw");
+    let last;
+    for (let i = 0; i < 6; i++) last = await W.C.call("DELETE", "/api/user", { json: { password: "WrongPass9" } });
+    assert.equal(last.status, 429);
+    assert.equal((await W.C.call("GET", "/api/auth/me")).status, 200, "still logged in, nothing deleted");
+    assert.equal((await W.C.call("DELETE", "/api/user", { json: { password: pass } })).status, 429, "even the right password waits");
+  });
+  await test("preferences: VND + English saved; others refused", async () => {
+    assert.equal((await U.C.call("PATCH", "/api/user/preferences", { json: { currency: "VND", language: "en" } })).status, 200);
+    for (const json of [{ currency: "USD", language: "en" }, { currency: "VND", language: "vi" }, {}]) assert.equal((await U.C.call("PATCH", "/api/user/preferences", { json })).status, 400, JSON.stringify(json));
+  });
+
+  // ---- export ----
+  const marker = `Marker ${uniq()}`;
+  let txId;
+  await test("set up records for the export (formula-like title, comma, newline, receipt file, transfer, goal)", async () => {
+    const mkTx = (over) => U.C.call("POST", "/api/transactions", { json: tx(over) });
+    const hostile = await mkTx({ title: '=HYPERLINK("http://evil.example","click")', note: "line1\nline2, with comma", amount: 11111, date: "2026-01-15" });
+    assert.equal(hostile.status, 201, JSON.stringify(hostile.body));
+    txId = hostile.body.transaction.id;
+    assert.equal((await mkTx({ title: marker, amount: 22222, date: "2026-03-10", category: "transport" })).status, 201);
+    assert.equal((await mkTx({ title: "Salary đ", type: "income", category: "income", amount: 900000, date: "2026-03-01" })).status, 201);
+    const up = await U.C.call("POST", `/api/transactions/${txId}/receipt`, { form: upload(PNG, "evil.png") });
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+    assert.equal((await U.C.call("POST", "/api/transfers", { json: { from: "cash", to: "momo", amount: 5000, date: "2026-03-02", note: "t" } })).status, 201);
+    const g = await U.C.call("POST", "/api/goals", { json: { name: "Trip", target: 1000000, deadline: new Date(Date.now() + 200 * 86400000).toISOString().slice(0, 10) } });
+    assert.equal((await U.C.call("POST", `/api/goals/${g.body.goal.id}/contributions`, { json: { amount: 100000, date: "2026-03-05", note: "" } })).status, 201);
+    assert.equal((await U.C.call("POST", "/api/budgets", { json: { category: "food", limit: 300000 } })).status, 201);
+    // someone else's data must never show up
+    assert.equal((await V.C.call("POST", "/api/transactions", { json: tx({ title: "VVV-secret-merchant", date: "2026-03-11" }) })).status, 201);
+  });
+  const unzip = async (C, qs = "") => {
+    const r = await C.call("GET", `/api/export${qs}`);
+    assert.equal(r.status, 200, `export${qs}: ${r.status}`);
+    assert.match(r.headers.get("content-type"), /application\/zip/);
+    assert.match(r.headers.get("content-disposition"), /attachment; filename="spendwise-export-\d{4}-\d{2}-\d{2}\.zip"/);
+    const files = unzipSync(new Uint8Array(r.body));
+    return { files, text: (n) => strFromU8(files[n]) };
+  };
+  await test("export (all time): a ZIP with every CSV, README and the receipt image", async () => {
+    const z = await unzip(U.C);
+    for (const n of ["transactions.csv", "receipt_items.csv", "transfers.csv", "accounts.csv", "budgets.csv", "goals.csv", "goal_savings.csv", "categories.csv", "README.txt"]) assert.ok(z.files[n], n);
+    const tcsv = z.text("transactions.csv");
+    assert.deepEqual([...z.files["transactions.csv"].slice(0, 3)], [0xef, 0xbb, 0xbf], "UTF-8 BOM");
+    assert.ok(tcsv.replace(/^\ufeff/, "").startsWith("Date,Type,Title,Note,Amount (VND),Category,Account,Status,Receipt file"), "BOM + header");
+    assert.ok(tcsv.includes("Salary đ") && tcsv.includes(marker));
+    assert.ok(tcsv.includes(",Transport,") && tcsv.includes(",Income,"), "category names, not ids");
+    assert.ok(tcsv.includes(",Cash,"), "account names, not ids");
+    assert.ok(!tcsv.includes("VVV-secret-merchant") && !z.text("README.txt").includes("VVV"), "another user's data");
+    assert.equal(z.text("transfers.csv").trim().split(/\r\n/).length, 2);
+    assert.ok(z.text("transfers.csv").includes("Cash,MoMo,5000"));
+    assert.ok(/Cash,cash,,0,/.test(z.text("accounts.csv")) || z.text("accounts.csv").includes("Cash,cash"), "accounts file");
+    assert.ok(z.text("budgets.csv").includes("Food & drinks,300000") && z.text("goals.csv").includes("Trip,1000000"));
+    assert.ok(z.text("goal_savings.csv").includes("Trip,2026-03-05,100000"));
+    const receipts = Object.keys(z.files).filter((n) => n.startsWith("receipts/"));
+    assert.equal(receipts.length, 1);
+    assert.deepEqual([...z.files[receipts[0]].slice(0, 4)], [0x89, 0x50, 0x4e, 0x47], "the real PNG bytes");
+    assert.ok(tcsv.includes(receipts[0]), "the CSV points at the receipt file");
+  });
+  await test("export is safe to open in a spreadsheet: formulas defused, commas and newlines quoted", async () => {
+    const t = (await unzip(U.C)).text("transactions.csv");
+    assert.ok(t.includes(`"'=HYPERLINK(""http://evil.example"",""click"")"`), t.split("\r\n")[1]);
+    assert.ok(!/(^|,)=HYPERLINK/m.test(t), "no cell may start with =");
+    assert.ok(t.includes('"line1\nline2, with comma"'));
+  });
+  await test("export respects the date range (from/to), and refuses bad ranges", async () => {
+    const mar = await unzip(U.C, "?from=2026-03-01&to=2026-03-31");
+    const t = mar.text("transactions.csv");
+    assert.ok(t.includes(marker) && t.includes("Salary đ") && !t.includes("HYPERLINK"));
+    assert.equal(Object.keys(mar.files).filter((n) => n.startsWith("receipts/")).length, 0, "the receipt belongs to a January transaction");
+    assert.ok(mar.text("README.txt").includes("2026-03-01 to 2026-03-31"));
+    const jan = await unzip(U.C, "?to=2026-01-31");
+    assert.ok(jan.text("transactions.csv").includes("HYPERLINK") && !jan.text("transactions.csv").includes(marker));
+    for (const qs of ["?from=nonsense", "?from=2026-05-01&to=2026-01-01", "?to=2026-13-40"]) assert.equal((await U.C.call("GET", `/api/export${qs}`)).status, 400, qs);
+  });
+  await test("export is limited to 10 an hour per user (429)", async () => {
+    const R = await mk("sr");
+    let last;
+    for (let i = 0; i < 11; i++) last = await R.C.call("GET", "/api/export");
+    assert.equal(last.status, 429);
+  });
+
+  // ---- delete the account ----
+  await test("delete account: needs the right password; cross-site blocked", async () => {
+    assert.equal((await U.C.call("DELETE", "/api/user", { json: {} })).status, 400);
+    const wrong = await U.C.call("DELETE", "/api/user", { json: { password: "WrongPass9" } });
+    assert.equal(wrong.status, 400);
+    assert.ok(wrong.body.fields.password);
+    assert.equal((await U.C.call("DELETE", "/api/user", { json: { password: pass }, headers: { origin: "https://evil.example" } })).status, 403);
+    assert.equal((await U.C.call("GET", "/api/auth/me")).status, 200, "still there");
+  });
+  await test("delete account: everything goes, the session ends, other users are untouched", async () => {
+    const r = await U.C.call("DELETE", "/api/user", { json: { password: pass } });
+    assert.equal(r.status, 200);
+    assert.equal((await U.C.call("GET", "/api/auth/me")).status, 401);
+    assert.equal((await U.C.call("GET", "/api/transactions")).status, 401);
+    assert.equal((await client().call("POST", "/api/auth/login", { json: { email: U.email, password: pass } })).status, 401);
+    assert.equal((await V.C.call("GET", "/api/auth/me")).status, 200);
+    assert.ok((await V.C.call("GET", "/api/transactions")).body.transactions.some((t) => t.title === "VVV-secret-merchant"));
+    // the same email can be registered again, and starts empty
+    const again = client();
+    assert.equal((await again.call("POST", "/api/auth/register", { json: { name: "Back again", email: U.email, password: pass } })).status, 201);
+    assert.deepEqual((await again.call("GET", "/api/transactions")).body.transactions, []);
+    assert.equal((await again.call("GET", "/api/accounts")).body.accounts.length, 3);
+    assert.equal((await again.call("GET", "/api/categories")).body.categories.length, 7);
   });
 }
 
