@@ -12,7 +12,6 @@ import ReceiptPaper from "@/components/receipts/ReceiptPaper";
 import { StatusPill } from "@/components/transactions/TransactionTable";
 import { api, ApiClientError } from "@/lib/api";
 import {
-  ACCOUNT_LABEL,
   CATEGORY_LABEL,
   EXPENSE_CATEGORIES,
   type ReceiptDetails,
@@ -20,6 +19,7 @@ import {
   type TransactionCategory,
 } from "@/lib/data";
 import { formatBytes, formatDate, formatSignedVnd, formatVnd } from "@/lib/format";
+import { useAccounts } from "@/lib/accounts-store";
 import { useTransactions } from "@/lib/store";
 
 const card = "rounded-2xl border border-ink-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
@@ -28,6 +28,7 @@ export default function TransactionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { transactions, updateTransaction, deleteTransaction } = useTransactions();
+  const { nameOf } = useAccounts();
   const { openEdit, showToast } = useShell();
 
   const base = transactions.find((t) => t.id === id);
@@ -212,7 +213,7 @@ export default function TransactionDetailPage() {
                 </h2>
                 <p className="text-xs text-ink-500">
                   {income ? "Income" : "Expense"} · {formatDate(t.date)}
-                  {details?.time ? ` · ${details.time}` : ""} · {ACCOUNT_LABEL[t.account]}
+                  {details?.time ? ` · ${details.time}` : ""} · {nameOf(t.account)}
                 </p>
               </div>
             </div>

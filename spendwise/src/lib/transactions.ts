@@ -1,4 +1,4 @@
-import { ACCOUNT_LABEL, CATEGORY_LABEL, isDraft, type AccountId, type Transaction, type TransactionCategory } from "./data";
+import { CATEGORY_LABEL, isDraft, type AccountId, type Transaction, type TransactionCategory } from "./data";
 import { toISODate } from "./format";
 
 export type DatePreset = "this_month" | "last_month" | "last_3_months" | "this_year" | "all" | "custom";
@@ -77,7 +77,8 @@ export function dateRangeLabel(f: Pick<Filters, "preset" | "from" | "to">, now: 
   return a.y === b.y ? `${a.label} – ${b.label} ${b.y}` : `${a.label} ${a.y} – ${b.label} ${b.y}`;
 }
 
-export function applyFilters(list: Transaction[], f: Filters, now: Date): Transaction[] {
+/** `accountName` turns an account id into the name shown on screen, so searching "momo" finds MoMo transactions. */
+export function applyFilters(list: Transaction[], f: Filters, now: Date, accountName: (id: AccountId) => string = () => ""): Transaction[] {
   const q = f.query.trim().toLowerCase();
   const { from, to } = dateRange(f, now);
   return list.filter((t) => {
@@ -87,7 +88,7 @@ export function applyFilters(list: Transaction[], f: Filters, now: Date): Transa
     if (from && t.date < from) return false;
     if (to && t.date > to) return false;
     if (q) {
-      const haystack = `${t.title} ${t.note} ${CATEGORY_LABEL[t.category]} ${ACCOUNT_LABEL[t.account]} ${t.receipt?.name ?? ""}`.toLowerCase();
+      const haystack = `${t.title} ${t.note} ${CATEGORY_LABEL[t.category]} ${accountName(t.account)} ${t.receipt?.name ?? ""}`.toLowerCase();
       if (!haystack.includes(q)) return false;
     }
     return true;

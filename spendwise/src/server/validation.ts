@@ -3,7 +3,6 @@ import { validateEmail, validateName, validateNewPassword } from "@/lib/validato
 import type { AccountId, TransactionCategory, TransactionStatus } from "@/lib/data";
 
 const CATEGORIES: TransactionCategory[] = ["housing", "utilities", "shopping", "food", "transport", "other", "income"];
-const ACCOUNT_IDS: AccountId[] = ["cash", "momo", "vietcombank"];
 const STATUSES: TransactionStatus[] = ["confirmed", "needs_review", "processing"];
 const MAX_AMOUNT = 100_000_000_000; // 100 billion VND
 
@@ -117,8 +116,9 @@ export function validateTransaction(input: Record<string, unknown>): Transaction
   else if (type === "income" && category !== "income") errors.category = "Income uses the Income category.";
   else if (type === "expense" && category === "income") errors.category = "Choose an expense category.";
 
+  // Whether the account really belongs to this user is checked where the user is known (server/transactions.ts).
   const account = input.account as AccountId;
-  if (!ACCOUNT_IDS.includes(account)) errors.account = "Choose an account.";
+  if (typeof account !== "string" || !account || account.length > 64) errors.account = "Choose an account.";
 
   const status = input.status as TransactionStatus;
   if (!STATUSES.includes(status)) errors.status = "Invalid status.";

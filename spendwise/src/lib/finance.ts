@@ -1,4 +1,4 @@
-import { OPENING_BALANCE, type Budget, type CategoryId, type Transaction } from "./data";
+import type { Account, AccountId, Budget, CategoryId, Transaction, Transfer } from "./data";
 import { percent, toISODate } from "./format";
 
 export type CategorySpend = { category: CategoryId; amount: number; share: number };
@@ -55,7 +55,8 @@ const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 
 const sum = (list: Transaction[]) => list.reduce((acc, t) => acc + t.amount, 0);
 
-export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = []): Summary {
+/** `openingTotal` = what all accounts held before the first recorded transaction (the sum of their opening balances). */
+export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = [], openingTotal = 0): Summary {
   const confirmed = all.filter((t) => t.status === "confirmed");
   const today = toISODate(now);
   const curKey = today.slice(0, 7);
@@ -73,7 +74,7 @@ export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = 
   const prevExpenses = sum(prev.filter((t) => t.type === "expense"));
 
   const balance =
-    OPENING_BALANCE +
+    openingTotal +
     sum(confirmed.filter((t) => t.type === "income")) -
     sum(confirmed.filter((t) => t.type === "expense"));
 
@@ -118,5 +119,86 @@ export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = 
     prevExpenses,
     prevMonthLabel: `${SHORT_MONTHS[prevDate.getMonth()]} ${prevDate.getFullYear()}`,
     recent,
+  };
+}
+
+/* ---------- accounts ---------- */
+
+export type AccountBalance = {
+  id: AccountId;
+  opening: number;
+  income: number;
+  expenses: number;
+  transfersIn: number;
+  transfersOut: number;
+  /** opening + income - expenses + transfers in - transfers out */
+  balance: number;
+};
+
+/**
+ * Balance of every account. Only confirmed transactions count (receipt drafts don't);
+ * a transfer takes money out of one account and puts the same amount into another.
+ */
+export function accountBalances(accounts: Account[], transfers: Transfer[], all: Transaction[]): Map<AccountId, AccountBalance> {
+  const out = new Map<AccountId, AccountBalance>();
+  for (const a of accounts) out.set(a.id, { id: a.id, opening: a.opening, income: 0, expenses: 0, transfersIn: 0, transfersOut: 0, balance: a.opening });
+  for (const t of all) {
+    if (t.status !== "confirmed") continue;
+    const b = out.get(t.account);
+    if (!b) continue;
+    if (t.type === "income") b.income += t.amount;
+    else b.expenses += t.amount;
+  }
+  for (const tr of transfers) {
+    const from = out.get(tr.from);
+    const to = out.get(tr.to);
+    if (from) from.transfersOut += tr.amount;
+    if (to) to.transfersIn += tr.amount;
+  }
+  for (const b of out.values()) b.balance = b.opening + b.income - b.expenses + b.transfersIn - b.transfersOut;
+  return out;
+}
+
+export type Reconciliation = {
+  monthLabel: string;
+  /** "1 Oct" */
+  startLabel: string;
+  /** Total across all accounts on the first day of the month. */
+  opening: number;
+  income: number;
+  expenses: number;
+  /** opening + income - expenses; equals the sum of the account balances. */
+  current: number;
+  transfers: Transfer[];
+  transferTotal: number;
+  /** Expenses of this month per account, in account order. */
+  expensesByAccount: { id: AccountId; amount: number }[];
+};
+
+/** Reconciles the current month: what you started with, what came in and went out, and what you have now. Transfers never change it. */
+export function reconcile(accounts: Account[], transfers: Transfer[], all: Transaction[], now: Date): Reconciliation {
+  const confirmed = all.filter((t) => t.status === "confirmed");
+  const key = toISODate(now).slice(0, 7);
+  const start = `${key}-01`;
+  const net = (list: Transaction[]) => list.reduce((acc, t) => acc + (t.type === "income" ? t.amount : -t.amount), 0);
+  const openings = accounts.reduce((acc, a) => acc + a.opening, 0);
+  const before = confirmed.filter((t) => t.date < start);
+  const inMonth = confirmed.filter((t) => t.date.slice(0, 7) === key);
+  const income = inMonth.filter((t) => t.type === "income").reduce((a, t) => a + t.amount, 0);
+  const expenses = inMonth.filter((t) => t.type === "expense").reduce((a, t) => a + t.amount, 0);
+  const opening = openings + net(before);
+  const monthTransfers = transfers
+    .filter((tr) => tr.date.slice(0, 7) === key)
+    .sort((a, b) => (a.date === b.date ? 0 : a.date < b.date ? -1 : 1));
+  return {
+    monthLabel: `${FULL_MONTHS[now.getMonth()]} ${now.getFullYear()}`,
+    startLabel: `1 ${SHORT_MONTHS[now.getMonth()]}`,
+    opening,
+    income,
+    expenses,
+    current: opening + income - expenses,
+    transfers: monthTransfers,
+    transferTotal: monthTransfers.reduce((a, tr) => a + tr.amount, 0),
+    expensesByAccount: accounts.map((a) => ({ id: a.id, amount: inMonth.filter((t) => t.type === "expense" && t.account === a.id).reduce((s2, t) => s2 + t.amount, 0) })),
   };
 }

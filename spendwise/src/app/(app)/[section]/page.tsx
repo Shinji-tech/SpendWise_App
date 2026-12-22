@@ -2,7 +2,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 const SECTIONS: Record<string, { title: string; blurb: string }> = {
-  accounts: { title: "Accounts", blurb: "Your bank accounts, cards and cash in one place." },
   settings: { title: "Settings", blurb: "Profile, currency and preferences." },
 };
 

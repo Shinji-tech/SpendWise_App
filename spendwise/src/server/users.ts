@@ -1,5 +1,6 @@
 import { getDb } from "./db";
 import { newId } from "./security";
+import { createDefaultAccounts } from "./accounts";
 
 export type UserRow = { id: string; name: string; email: string; passwordHash: string };
 
@@ -11,9 +12,11 @@ export function findUserByEmail(email: string): UserRow | undefined {
 
 export function createUser(input: { name: string; email: string; passwordHash: string }): UserRow {
   const id = newId();
-  getDb()
-    .prepare("INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
-    .run(id, input.name, input.email, input.passwordHash, Date.now());
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare("INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)").run(id, input.name, input.email, input.passwordHash, Date.now());
+    createDefaultAccounts(id);
+  })();
   return { id, name: input.name, email: input.email, passwordHash: input.passwordHash };
 }
 

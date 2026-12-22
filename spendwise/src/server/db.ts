@@ -114,15 +114,97 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX goal_contributions_goal ON goal_contributions(goal_id);
   `,
+  /* 6 — accounts you can add to, and transfers between them. The transactions table is rebuilt (see migrate()) so that
+        `account` and `category` are plain text instead of fixed lists: custom accounts and categories can then be stored. */ `
+  CREATE TABLE accounts (
+    id              TEXT NOT NULL,                 -- 'cash' / 'momo' / 'vietcombank' for the built-in ones, a random id for new ones
+    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name            TEXT NOT NULL COLLATE NOCASE,
+    kind            TEXT NOT NULL CHECK (kind IN ('cash','bank','ewallet')),
+    last4           TEXT,                          -- last four digits only, never a full account number
+    opening_balance INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance >= 0),
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, name)
+  );
+
+  -- Every existing user gets the three accounts the app always had, with a 0đ starting balance (what it assumed before).
+  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
+    SELECT 'cash', id, 'Cash', 'cash', NULL, 0, created_at, created_at FROM users;
+  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
+    SELECT 'vietcombank', id, 'Vietcombank', 'bank', NULL, 0, created_at + 1, created_at + 1 FROM users;
+  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
+    SELECT 'momo', id, 'MoMo', 'ewallet', NULL, 0, created_at + 2, created_at + 2 FROM users;
+
+  -- Money moved between your own accounts. Not income, not an expense: it never appears in transactions, budgets or analytics.
+  CREATE TABLE transfers (
+    id           TEXT PRIMARY KEY,
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    from_account TEXT NOT NULL,
+    to_account   TEXT NOT NULL,
+    amount       INTEGER NOT NULL CHECK (amount > 0),
+    date         TEXT NOT NULL,                    -- YYYY-MM-DD
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    CHECK (from_account <> to_account)
+  );
+  CREATE INDEX transfers_user_date ON transfers(user_id, date DESC);
+
+  CREATE TABLE transactions_new (
+    id               TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type             TEXT NOT NULL CHECK (type IN ('income','expense')),
+    title            TEXT NOT NULL,
+    note             TEXT NOT NULL DEFAULT '',
+    amount           INTEGER NOT NULL CHECK (amount > 0),
+    date             TEXT NOT NULL,
+    category         TEXT NOT NULL,
+    account          TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed','needs_review','processing')),
+    receipt_name     TEXT,
+    receipt_size     INTEGER,
+    receipt_kind     TEXT CHECK (receipt_kind IN ('image','pdf')),
+    receipt_file     TEXT,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL,
+    merchant_address TEXT,
+    receipt_time     TEXT,
+    receipt_number   TEXT,
+    subtotal         INTEGER,
+    tax              INTEGER,
+    discount         INTEGER,
+    review_flags     TEXT
+  );
+  INSERT INTO transactions_new
+    (id, user_id, type, title, note, amount, date, category, account, status, receipt_name, receipt_size, receipt_kind,
+     receipt_file, created_at, updated_at, merchant_address, receipt_time, receipt_number, subtotal, tax, discount, review_flags)
+    SELECT id, user_id, type, title, note, amount, date, category, account, status, receipt_name, receipt_size, receipt_kind,
+     receipt_file, created_at, updated_at, merchant_address, receipt_time, receipt_number, subtotal, tax, discount, review_flags
+    FROM transactions;
+  DROP TABLE transactions;
+  ALTER TABLE transactions_new RENAME TO transactions;
+  CREATE INDEX idx_transactions_user_date ON transactions(user_id, date DESC);
+  `,
 ];
 
 function migrate(db: Database.Database) {
   const current = db.pragma("user_version", { simple: true }) as number;
-  for (let v = current; v < MIGRATIONS.length; v++) {
-    db.transaction(() => {
-      db.exec(MIGRATIONS[v]);
-      db.pragma(`user_version = ${v + 1}`);
-    })();
+  if (current >= MIGRATIONS.length) return;
+  // Rebuilding a table (migration 6) must not cascade-delete the rows that point at it (receipt line items),
+  // so foreign keys are switched off while migrating and checked afterwards. The pragma can't change inside a transaction.
+  db.pragma("foreign_keys = OFF");
+  try {
+    for (let v = current; v < MIGRATIONS.length; v++) {
+      db.transaction(() => {
+        db.exec(MIGRATIONS[v]);
+        const broken = db.pragma("foreign_key_check") as unknown[];
+        if (broken.length) throw new Error(`Migration ${v + 1} left ${broken.length} broken foreign key(s).`);
+        db.pragma(`user_version = ${v + 1}`);
+      })();
+    }
+  } finally {
+    db.pragma("foreign_keys = ON");
   }
 }
 

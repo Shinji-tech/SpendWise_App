@@ -3,7 +3,17 @@ import { toISODate } from "./format";
 export type CategoryId = "housing" | "utilities" | "shopping" | "food" | "transport" | "other";
 export type TransactionCategory = CategoryId | "income";
 
-export type AccountId = "cash" | "momo" | "vietcombank";
+/** The id of one of the user's accounts: "cash", "momo" or "vietcombank" for the built-in ones, a random id for added ones. */
+export type AccountId = string;
+export type AccountKind = "cash" | "bank" | "ewallet";
+
+/** A place your money sits. `opening` is what it held before the first transaction you recorded in it. */
+export type Account = { id: AccountId; name: string; kind: AccountKind; last4: string | null; opening: number };
+
+/** Money moved between two of your own accounts: not income and not an expense. */
+export type Transfer = { id: string; from: AccountId; to: AccountId; amount: number; date: string; note: string };
+
+export const ACCOUNT_KIND_LABEL: Record<AccountKind, string> = { cash: "Cash", bank: "Bank account", ewallet: "E-wallet" };
 
 /**
  * confirmed     = posted: counts toward balance, budgets and analytics
@@ -65,17 +75,12 @@ export const CATEGORY_LABEL: Record<TransactionCategory, string> = {
 
 export const EXPENSE_CATEGORIES: CategoryId[] = ["food", "transport", "shopping", "utilities", "housing", "other"];
 
-export const ACCOUNTS: { id: AccountId; name: string }[] = [
-  { id: "cash", name: "Cash" },
-  { id: "momo", name: "MoMo" },
-  { id: "vietcombank", name: "Vietcombank" },
+/** The three accounts every user starts with. */
+export const DEFAULT_ACCOUNTS: Pick<Account, "id" | "name" | "kind">[] = [
+  { id: "cash", name: "Cash", kind: "cash" },
+  { id: "vietcombank", name: "Vietcombank", kind: "bank" },
+  { id: "momo", name: "MoMo", kind: "ewallet" },
 ];
-
-export const ACCOUNT_LABEL: Record<AccountId, string> = {
-  cash: "Cash",
-  momo: "MoMo",
-  vietcombank: "Vietcombank",
-};
 
 export const isDraft = (t: Pick<Transaction, "status">) => t.status !== "confirmed";
 
@@ -118,10 +123,16 @@ export function buildDemoGoals(now: Date): { name: string; target: number; deadl
   ];
 }
 
-/** Balance before the first recorded transaction. */
-export const OPENING_BALANCE = 0;
-
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Demo transfers (design: 1,000,000đ bank to cash and 200,000đ bank to MoMo on the 2nd). Relative to `now`. */
+export function buildDemoTransfers(now: Date): Omit<Transfer, "id">[] {
+  const day = toISODate(new Date(now.getFullYear(), now.getMonth(), Math.min(2, now.getDate())));
+  return [
+    { from: "vietcombank", to: "cash", amount: 1_000_000, date: day, note: "" },
+    { from: "vietcombank", to: "momo", amount: 200_000, date: day, note: "" },
+  ];
+}
 
 /**
  * Demo data that reproduces the Dashboard and Transactions designs:
@@ -148,8 +159,8 @@ export function buildSeed(now: Date): Transaction[] {
     { type: "expense", title: "Monthly rent", note: `${prevMonthName} apartment rent`, amount: 3_000_000, date: lastMonth(3), category: "housing", account: "vietcombank" },
     { type: "expense", title: "EVN electricity", note: "Electricity, water, wifi", amount: 650_000, date: lastMonth(5), category: "utilities", account: "vietcombank", receipt: pdf("evn-bill.pdf") },
     { type: "expense", title: "Uniqlo", note: "Clothes", amount: 700_000, date: lastMonth(12), category: "shopping", account: "vietcombank", receipt: img("uniqlo.jpg") },
-    { type: "expense", title: "Co.opmart", note: "Weekly groceries", amount: 300_000, date: lastMonth(18), category: "food", account: "cash", receipt: img("coopmart.jpg") },
-    { type: "expense", title: "Grab", note: "Rides", amount: 150_000, date: lastMonth(20), category: "transport", account: "momo" },
+    { type: "expense", title: "Co.opmart", note: "Weekly groceries", amount: 300_000, date: lastMonth(18), category: "food", account: "vietcombank", receipt: img("coopmart.jpg") },
+    { type: "expense", title: "Grab", note: "Rides", amount: 150_000, date: lastMonth(20), category: "transport", account: "vietcombank" },
     // This month
     { type: "income", title: "Salary", note: `${monthName} salary`, amount: 12_000_000, date: thisMonth(1), category: "income", account: "vietcombank" },
     { type: "expense", title: "Monthly rent", note: `${monthName} apartment rent`, amount: 3_000_000, date: thisMonth(3), category: "housing", account: "vietcombank" },

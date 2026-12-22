@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { signOut, type Session } from "@/lib/auth";
 import { summarize, type Summary } from "@/lib/finance";
 import { AdvisorProvider } from "@/lib/advisor-store";
+import { useAccounts } from "@/lib/accounts-store";
 import { useBudgets } from "@/lib/budgets-store";
 import { useGoals } from "@/lib/goals-store";
 import { useTransactions } from "@/lib/store";
@@ -21,13 +22,14 @@ export default function AppShell({ children, user }: { children: ReactNode; user
   const tx = useTransactions();
   const bud = useBudgets();
   const gl = useGoals();
+  const acc = useAccounts();
   const { transactions, now } = tx;
   const budgets = bud.budgets;
-  const ready = tx.ready && bud.ready && gl.ready;
-  const error = tx.error ?? bud.error ?? gl.error;
+  const ready = tx.ready && bud.ready && gl.ready && acc.ready;
+  const error = tx.error ?? bud.error ?? gl.error ?? acc.error;
   const reload = useCallback(async () => {
-    await Promise.all([tx.reload(), bud.reload(), gl.reload()]);
-  }, [tx.reload, bud.reload, gl.reload]); // eslint-disable-line react-hooks/exhaustive-deps
+    await Promise.all([tx.reload(), bud.reload(), gl.reload(), acc.reload()]);
+  }, [tx.reload, bud.reload, gl.reload, acc.reload]); // eslint-disable-line react-hooks/exhaustive-deps
   const session = user; // checked on the server in (app)/layout.tsx
   const [navOpen, setNavOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerMode | null>(null);
@@ -52,7 +54,8 @@ export default function AppShell({ children, user }: { children: ReactNode; user
     toastTimer.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const summary = useMemo(() => summarize(transactions, now, budgets), [transactions, now, budgets]);
+  const openingTotal = useMemo(() => acc.accounts.reduce((sum, a) => sum + a.opening, 0), [acc.accounts]);
+  const summary = useMemo(() => summarize(transactions, now, budgets, openingTotal), [transactions, now, budgets, openingTotal]);
   const firstName = session.name.trim().split(/\s+/)[0] || "there";
   const openAdd = useCallback(() => setDrawer({ kind: "add" }), []);
   const openEdit = useCallback((id: string) => setDrawer({ kind: "edit", id }), []);

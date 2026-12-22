@@ -1,7 +1,8 @@
-import type { AccountId, ReceiptDetails } from "@/lib/data";
+import { useAccounts } from "@/lib/accounts-store";
+import type { AccountId, AccountKind, ReceiptDetails } from "@/lib/data";
 import { formatVnd } from "@/lib/format";
 
-const PAYMENT_LABEL: Record<AccountId, string> = { cash: "Tiền mặt", momo: "Ví điện tử", vietcombank: "Chuyển khoản" };
+const PAYMENT_LABEL: Record<AccountKind, string> = { cash: "Tiền mặt", ewallet: "Ví điện tử", bank: "Chuyển khoản" };
 
 /** "2026-10-09" -> "09/10/2026" (how Vietnamese receipts print it) */
 const printedDate = (iso: string) => iso.split("-").reverse().join("/");
@@ -23,6 +24,8 @@ export default function ReceiptPaper({
   total: number;
   details?: ReceiptDetails;
 }) {
+  const { accounts } = useAccounts();
+  const kind = accounts.find((a) => a.id === account)?.kind;
   const items = details?.items ?? [];
   return (
     <div
@@ -57,7 +60,7 @@ export default function ReceiptPaper({
         {details?.tax != null && <p>Thuế (đã gồm trong giá): {formatVnd(details.tax)}</p>}
         {details?.discount != null && <p>Giảm giá: {formatVnd(details.discount)}</p>}
         <p className="pt-1 text-[13px] font-bold">TỔNG CỘNG: {formatVnd(total)}</p>
-        <p>Thanh toán: {PAYMENT_LABEL[account]}</p>
+        <p>Thanh toán: {kind ? PAYMENT_LABEL[kind] : "—"}</p>
       </div>
       <p className="mt-4 text-center text-ink-600">Cảm ơn quý khách. Hẹn gặp lại!</p>
     </div>

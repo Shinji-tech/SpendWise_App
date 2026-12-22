@@ -4,6 +4,7 @@ import { ApiError, handle, requireUser } from "@/server/http";
 import { ocrHealth, runOcr, toDraft } from "@/server/ocr";
 import { blockedFor, record } from "@/server/rateLimit";
 import { deleteReceiptFile, saveReceipt, sniff } from "@/server/receipts";
+import { accountExists, firstAccountId } from "@/server/accounts";
 import { createTransaction, getTransactionWithDetails, setReceipt, setReviewFlags } from "@/server/transactions";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +56,15 @@ export const POST = handle(async (req) => {
 
   // "Cancel scan": if the browser gave up while we were waiting, don't create anything.
   if (req.signal.aborted) throw new ApiError(499, "Scan cancelled.");
+
+  // The reader guesses Cash / MoMo / Vietcombank from the payment method. If that account isn't one of yours
+  // (you renamed or deleted it), use your first account and ask you to check it.
+  if (!accountExists(user.id, draft.fields.account)) {
+    const fallback = firstAccountId(user.id);
+    if (!fallback) throw new ApiError(400, "Add an account first, then scan the receipt.");
+    draft.fields.account = fallback;
+    if (!draft.flags.some((f) => f.field === "account")) draft.flags.push({ field: "account", message: "Choose the account you paid with." });
+  }
 
   const saved = await saveReceipt(user.id, file);
   try {

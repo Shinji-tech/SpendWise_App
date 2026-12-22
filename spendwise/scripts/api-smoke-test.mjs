@@ -370,6 +370,151 @@ console.log("\nBudgets");
   });
 }
 
+console.log("\nAccounts and transfers");
+{
+  const A = client();
+  const B = client();
+  await A.call("POST", "/api/auth/register", { json: { name: "Acc A", email: `aa-${uniq()}@test.dev`, password: pass } });
+  await B.call("POST", "/api/auth/register", { json: { name: "Acc B", email: `ab-${uniq()}@test.dev`, password: pass } });
+  let bankId, walletId, tid;
+  await test("accounts require login (401)", async () => {
+    assert.equal((await client().call("GET", "/api/accounts")).status, 401);
+    assert.equal((await client().call("POST", "/api/accounts", { json: { name: "X", kind: "cash" } })).status, 401);
+    assert.equal((await client().call("POST", "/api/transfers", { json: {} })).status, 401);
+  });
+  await test("a new user starts with Cash, Vietcombank and MoMo at 0đ", async () => {
+    const r = await A.call("GET", "/api/accounts");
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.accounts.map((a) => [a.id, a.name, a.kind, a.opening]), [["cash", "Cash", "cash", 0], ["vietcombank", "Vietcombank", "bank", 0], ["momo", "MoMo", "ewallet", 0]]);
+    assert.deepEqual(r.body.transfers, []);
+  });
+  await test("add accounts (bank with last 4, e-wallet with a starting balance)", async () => {
+    const r = await A.call("POST", "/api/accounts", { json: { name: "  Techcombank ", kind: "bank", last4: "1234", opening: 500000 } });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.account.name, "Techcombank");
+    assert.equal(r.body.account.last4, "1234");
+    assert.equal(r.body.account.opening, 500000);
+    bankId = r.body.account.id;
+    const w = await A.call("POST", "/api/accounts", { json: { name: "ZaloPay", kind: "ewallet", opening: 0 } });
+    assert.equal(w.status, 201);
+    walletId = w.body.account.id;
+  });
+  await test("validation: name, type, last 4 digits, negative or fractional balance", async () => {
+    const bad = [
+      [{ name: "", kind: "bank" }, "name"],
+      [{ name: "x".repeat(41), kind: "bank" }, "name"],
+      [{ name: "Ok", kind: "crypto" }, "kind"],
+      [{ name: "Ok", kind: "bank", last4: "12" }, "last4"],
+      [{ name: "Ok", kind: "bank", last4: "12345678" }, "last4"],
+      [{ name: "Ok", kind: "cash", last4: "1234" }, "last4"],
+      [{ name: "Ok", kind: "bank", opening: -1 }, "opening"],
+      [{ name: "Ok", kind: "bank", opening: 1.5 }, "opening"],
+      [{ name: "Ok", kind: "bank", opening: "10" }, "opening"],
+    ];
+    for (const [json, field] of bad) {
+      const r = await A.call("POST", "/api/accounts", { json });
+      assert.equal(r.status, 400, JSON.stringify(json));
+      assert.ok(r.body.fields?.[field], `${field} for ${JSON.stringify(json)}`);
+    }
+  });
+  await test("account names are unique per user, ignoring capitals; another user may reuse them", async () => {
+    const r = await A.call("POST", "/api/accounts", { json: { name: "techcombank", kind: "bank" } });
+    assert.equal(r.status, 400);
+    assert.match(r.body.fields.name, /already have/);
+    assert.equal((await B.call("POST", "/api/accounts", { json: { name: "Techcombank", kind: "bank" } })).status, 201);
+  });
+  await test("edit an account (rename, starting balance)", async () => {
+    const r = await A.call("PATCH", `/api/accounts/${bankId}`, { json: { name: "Techcombank", kind: "bank", last4: "9999", opening: 750000 } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.account.last4, "9999");
+    assert.equal(r.body.account.opening, 750000);
+    assert.equal((await A.call("PATCH", `/api/accounts/${bankId}`, { json: { name: "Cash", kind: "bank" } })).status, 400);
+  });
+  await test("another user can't see, edit or delete my account", async () => {
+    const list = (await B.call("GET", "/api/accounts")).body.accounts.map((a) => a.id);
+    assert.ok(!list.includes(bankId));
+    assert.equal((await B.call("GET", `/api/accounts/${bankId}`)).status, 404);
+    assert.equal((await B.call("PATCH", `/api/accounts/${bankId}`, { json: { name: "Hacked", kind: "bank" } })).status, 404);
+    assert.equal((await B.call("DELETE", `/api/accounts/${bankId}`)).status, 404);
+  });
+  await test("a transaction can use a new account, and not someone else's or an unknown one", async () => {
+    assert.equal((await A.call("POST", "/api/transactions", { json: tx({ account: bankId }) })).status, 201);
+    const unknown = await A.call("POST", "/api/transactions", { json: tx({ account: "nope" }) });
+    assert.equal(unknown.status, 400);
+    assert.ok(unknown.body.fields.account);
+    // B has no account with A's id
+    assert.equal((await B.call("POST", "/api/transactions", { json: tx({ account: bankId }) })).status, 400);
+    // the three built-in ids exist for B too
+    assert.equal((await B.call("POST", "/api/transactions", { json: tx({ account: "cash" }) })).status, 201);
+  });
+  await test("transfer validation: same account, unknown account, amount, date, note", async () => {
+    const base = { from: bankId, to: walletId, amount: 100000, date: today, note: "" };
+    const bad = [
+      [{ ...base, to: bankId }, "to"],
+      [{ ...base, to: "nope" }, "to"],
+      [{ ...base, from: "nope" }, "from"],
+      [{ ...base, amount: 0 }, "amount"],
+      [{ ...base, amount: -5 }, "amount"],
+      [{ ...base, amount: 10.5 }, "amount"],
+      [{ ...base, date: "2999-01-01" }, "date"],
+      [{ ...base, date: "nonsense" }, "date"],
+      [{ ...base, note: "x".repeat(201) }, "note"],
+    ];
+    for (const [json, field] of bad) {
+      const r = await A.call("POST", "/api/transfers", { json });
+      assert.equal(r.status, 400, JSON.stringify(json));
+      assert.ok(r.body.fields?.[field], `${field} for ${JSON.stringify(json)}`);
+    }
+    // can't move money out of, or into, somebody else's account
+    assert.equal((await B.call("POST", "/api/transfers", { json: { ...base, from: bankId, to: "cash" } })).status, 400);
+    assert.equal((await B.call("POST", "/api/transfers", { json: { ...base, from: "cash", to: bankId } })).status, 400);
+  });
+  await test("record a transfer: listed with the accounts, never in transactions", async () => {
+    const before = (await A.call("GET", "/api/transactions")).body.transactions.length;
+    const r = await A.call("POST", "/api/transfers", { json: { from: bankId, to: walletId, amount: 200000, date: today, note: "top-up" } });
+    assert.equal(r.status, 201);
+    tid = r.body.transfer.id;
+    const list = await A.call("GET", "/api/accounts");
+    assert.equal(list.body.transfers.length, 1);
+    assert.deepEqual([list.body.transfers[0].from, list.body.transfers[0].to, list.body.transfers[0].amount, list.body.transfers[0].note], [bankId, walletId, 200000, "top-up"]);
+    assert.equal((await A.call("GET", "/api/transactions")).body.transactions.length, before, "a transfer must not create a transaction");
+    assert.deepEqual((await B.call("GET", "/api/accounts")).body.transfers, []);
+  });
+  await test("delete is refused while an account is used, with a clear message", async () => {
+    const r = await A.call("DELETE", `/api/accounts/${bankId}`);
+    assert.equal(r.status, 400);
+    assert.match(r.body.fields.account, /1 transaction and 1 transfer/);
+    const w = await A.call("DELETE", `/api/accounts/${walletId}`);
+    assert.equal(w.status, 400);
+    assert.match(w.body.fields.account, /1 transfer/);
+  });
+  await test("delete a transfer (404 for others), then an unused account can be deleted", async () => {
+    assert.equal((await B.call("DELETE", `/api/transfers/${tid}`)).status, 404);
+    assert.equal((await A.call("DELETE", `/api/transfers/${tid}`)).status, 200);
+    assert.equal((await A.call("DELETE", `/api/transfers/${tid}`)).status, 404);
+    assert.equal((await A.call("DELETE", `/api/accounts/${walletId}`)).status, 200);
+    assert.equal((await A.call("GET", `/api/accounts/${walletId}`)).status, 404);
+  });
+  await test("the last account can't be deleted", async () => {
+    // user B: remove everything unused until one is left (Cash stays: it has a transaction)
+    const list = (await B.call("GET", "/api/accounts")).body.accounts.map((a) => a.id).filter((x) => x !== "cash");
+    for (const id of list) assert.equal((await B.call("DELETE", `/api/accounts/${id}`)).status, 200, id);
+    const last = await B.call("DELETE", "/api/accounts/cash");
+    assert.equal(last.status, 400);
+    assert.match(last.body.fields.account, /at least one account/);
+  });
+  await test("at most 20 accounts", async () => {
+    const have = (await A.call("GET", "/api/accounts")).body.accounts.length;
+    for (let i = have; i < 20; i++) assert.equal((await A.call("POST", "/api/accounts", { json: { name: `Extra ${i}`, kind: "cash" } })).status, 201, `account ${i + 1}`);
+    assert.equal((await A.call("POST", "/api/accounts", { json: { name: "One too many", kind: "cash" } })).status, 400);
+  });
+  await test("cross-site writes are blocked (403)", async () => {
+    const h = { origin: "https://evil.example" };
+    assert.equal((await A.call("POST", "/api/accounts", { json: { name: "Evil", kind: "cash" }, headers: h })).status, 403);
+    assert.equal((await A.call("POST", "/api/transfers", { json: { from: "cash", to: "momo", amount: 1, date: today }, headers: h })).status, 403);
+  });
+}
+
 console.log("\nGoals");
 {
   const GA = client();
@@ -598,8 +743,9 @@ if (process.env.SMOKE_OCR_URL) {
     assert.ok(g.receipt?.url);
   });
   await test("another user cannot see or delete my draft", async () => {
+    // an existing second user (sign-ups are limited to 10 per hour per network, so don't register another)
     const O = client();
-    await O.call("POST", "/api/auth/register", { json: { name: "Other", email: `o-${uniq()}@test.dev`, password: pass } });
+    assert.equal((await O.call("POST", "/api/auth/login", { json: { email: emailB, password: pass } })).status, 200);
     assert.equal((await O.call("GET", `/api/transactions/${goodId}`)).status, 404);
     assert.equal((await O.call("DELETE", `/api/transactions/${goodId}`)).status, 404);
   });
