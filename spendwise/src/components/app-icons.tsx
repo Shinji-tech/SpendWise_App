@@ -217,3 +217,38 @@ export const EditIcon = (p: P) => (
     <path d="m13.500 6.500 4 4" />
   </Svg>
 );
+export const HeartIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 20s-7-4.200-7-10a4 4 0 0 1 7-2.600A4 4 0 0 1 19 10c0 5.800-7 10-7 10Z" />
+  </Svg>
+);
+export const BookIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 4.500A1.500 1.500 0 0 1 6.500 3H19v15H6.500A1.500 1.500 0 0 0 5 19.500v-15Z" />
+    <path d="M5 19.500A1.500 1.500 0 0 0 6.500 21H19v-3" />
+  </Svg>
+);
+export const FilmIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="4" width="16" height="16" rx="2" />
+    <path d="M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4" />
+  </Svg>
+);
+export const GiftIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="4" y="9" width="16" height="4" rx="1" />
+    <path d="M5 13v7h14v-7M12 9v11M12 9c-1.500-4-5-4-5-1.500S10.500 9 12 9Zm0 0c1.500-4 5-4 5-1.500S13.500 9 12 9Z" />
+  </Svg>
+);
+export const PlaneIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 13.500 21 5l-4.500 15-4-6.500L3 13.500Z" />
+    <path d="m12.500 13.500 4-5" />
+  </Svg>
+);
+export const BriefcaseIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="3.500" y="7.500" width="17" height="12" rx="2" />
+    <path d="M9 7.500V6a1.500 1.500 0 0 1 1.500-1.500h3A1.500 1.500 0 0 1 15 6v1.500M3.500 13h17" />
+  </Svg>
+);

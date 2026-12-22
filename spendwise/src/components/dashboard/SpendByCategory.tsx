@@ -1,12 +1,13 @@
 "use client";
 
+import { useCategories } from "@/lib/categories-store";
 import { useState } from "react";
-import { CATEGORY_LABEL } from "@/lib/data";
 import type { Summary } from "@/lib/finance";
 import { formatVnd } from "@/lib/format";
 import Card from "./Card";
 
 export default function SpendByCategory({ summary }: { summary: Summary }) {
+  const { nameOf } = useCategories();
   const [active, setActive] = useState<string | null>(null);
   const max = summary.byCategory[0]?.amount ?? 0;
 
@@ -29,7 +30,7 @@ export default function SpendByCategory({ summary }: { summary: Summary }) {
                 className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent-200"
               >
                 <div className="mb-1 flex items-baseline justify-between text-[13px]">
-                  <span className="font-medium text-ink-900">{CATEGORY_LABEL[c.category]}</span>
+                  <span className="font-medium text-ink-900">{nameOf(c.category)}</span>
                   <span className="tabular-nums text-ink-700">
                     {formatVnd(c.amount)}
                     <span className={`ml-1.5 text-xs transition-opacity ${isActive ? "opacity-100" : "opacity-60"}`}>{c.share}%</span>
@@ -47,7 +48,7 @@ export default function SpendByCategory({ summary }: { summary: Summary }) {
         </ul>
       )}
       {summary.byCategory.length > 0 && (
-        <p className="mt-3 text-[11px] text-ink-500">Bars are scaled to {CATEGORY_LABEL[summary.byCategory[0].category]}, the largest category.</p>
+        <p className="mt-3 text-[11px] text-ink-500">Bars are scaled to {nameOf(summary.byCategory[0].category)}, the largest category.</p>
       )}
     </Card>
   );

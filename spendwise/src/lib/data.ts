@@ -1,7 +1,30 @@
 import { toISODate } from "./format";
 
-export type CategoryId = "housing" | "utilities" | "shopping" | "food" | "transport" | "other";
-export type TransactionCategory = CategoryId | "income";
+/** The id of one of the user's categories: "food", "transport", ... for the built-in ones, a random id for added ones. */
+export type CategoryId = string;
+export type TransactionCategory = string;
+export type CategoryType = "expense" | "income";
+
+export const CATEGORY_ICON_KEYS = ["coffee", "bag", "car", "home", "bolt", "heart", "book", "film", "gift", "plane", "briefcase", "income", "dots"] as const;
+export type CategoryIconKey = (typeof CATEGORY_ICON_KEYS)[number];
+export const CATEGORY_ICON_LABEL: Record<CategoryIconKey, string> = {
+  coffee: "Coffee", bag: "Shopping bag", car: "Car", home: "Home", bolt: "Lightning", heart: "Health", book: "Education", film: "Entertainment",
+  gift: "Gift", plane: "Travel", briefcase: "Work", income: "Income", dots: "Other",
+};
+
+/** A way to sort your records. Expense categories feed budgets; income categories are for money coming in. */
+export type Category = { id: CategoryId; name: string; type: CategoryType; icon: CategoryIconKey };
+
+/** The categories every user starts with (design order). "Other" is where unsure receipt guesses land. */
+export const DEFAULT_CATEGORIES: Category[] = [
+  { id: "food", name: "Food & drinks", type: "expense", icon: "coffee" },
+  { id: "transport", name: "Transport", type: "expense", icon: "car" },
+  { id: "shopping", name: "Shopping", type: "expense", icon: "bag" },
+  { id: "utilities", name: "Utilities", type: "expense", icon: "bolt" },
+  { id: "housing", name: "Housing", type: "expense", icon: "home" },
+  { id: "other", name: "Other", type: "expense", icon: "dots" },
+  { id: "income", name: "Income", type: "income", icon: "income" },
+];
 
 /** The id of one of the user's accounts: "cash", "momo" or "vietcombank" for the built-in ones, a random id for added ones. */
 export type AccountId = string;
@@ -62,18 +85,6 @@ export type Transaction = {
   reviewFlags?: ReviewFlag[];
   createdAt: number;
 };
-
-export const CATEGORY_LABEL: Record<TransactionCategory, string> = {
-  housing: "Housing",
-  utilities: "Utilities",
-  shopping: "Shopping",
-  food: "Food & drinks",
-  transport: "Transport",
-  other: "Other",
-  income: "Income",
-};
-
-export const EXPENSE_CATEGORIES: CategoryId[] = ["food", "transport", "shopping", "utilities", "housing", "other"];
 
 /** The three accounts every user starts with. */
 export const DEFAULT_ACCOUNTS: Pick<Account, "id" | "name" | "kind">[] = [

@@ -12,6 +12,6 @@ export const GET = handle(async () => {
 export const POST = handle(async (req) => {
   const user = await requireUser();
   const body = await readJson(req);
-  const budget = createBudget(user.id, parseCategory(body.category), parseLimit(body.limit));
+  const budget = createBudget(user.id, parseCategory(user.id, body.category), parseLimit(body.limit));
   return NextResponse.json({ budget }, { status: 201 });
 });

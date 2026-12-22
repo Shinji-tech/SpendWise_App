@@ -186,6 +186,30 @@ const MIGRATIONS: string[] = [
   ALTER TABLE transactions_new RENAME TO transactions;
   CREATE INDEX idx_transactions_user_date ON transactions(user_id, date DESC);
   `,
+  /* 7 — your own categories (add, rename, change icon, merge) and profile preferences.
+        Every existing user gets the built-in categories under the same ids the transactions already use. */ `
+  CREATE TABLE categories (
+    id         TEXT NOT NULL,                   -- 'food', 'transport', ... for the built-in ones, a random id for new ones
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL COLLATE NOCASE,
+    type       TEXT NOT NULL CHECK (type IN ('expense','income')),
+    icon       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id),
+    UNIQUE (user_id, name)
+  );
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'food',      id, 'Food & drinks', 'expense', 'coffee', created_at,     created_at     FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'transport', id, 'Transport',     'expense', 'car',    created_at + 1, created_at + 1 FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'shopping',  id, 'Shopping',      'expense', 'bag',    created_at + 2, created_at + 2 FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'utilities', id, 'Utilities',     'expense', 'bolt',   created_at + 3, created_at + 3 FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'housing',   id, 'Housing',       'expense', 'home',   created_at + 4, created_at + 4 FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'other',     id, 'Other',         'expense', 'dots',   created_at + 5, created_at + 5 FROM users;
+  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'income',    id, 'Income',        'income',  'income', created_at + 6, created_at + 6 FROM users;
+
+  ALTER TABLE users ADD COLUMN currency TEXT NOT NULL DEFAULT 'VND';
+  ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en';
+  `,
 ];
 
 function migrate(db: Database.Database) {

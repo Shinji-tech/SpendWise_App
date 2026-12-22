@@ -1,5 +1,5 @@
 import { analyze, currentMonthKey, describeMonth, previousMonthKey } from "./analytics";
-import { CATEGORY_LABEL, type CategoryId, type Goal, type Transaction } from "./data";
+import type { Category, CategoryId, Goal, Transaction } from "./data";
 import type { Summary } from "./finance";
 import { formatDate, formatVnd } from "./format";
 import { goalProgress } from "./goals";
@@ -16,13 +16,16 @@ export type AdvisorContext = {
   transactions: Transaction[];
   summary: Summary;
   goals: Goal[];
+  /** The user's own categories: their names are what the questions mention. */
+  categories: Category[];
   now: Date;
 };
 
 /** The three questions from the Advisor design. */
 export const SUGGESTIONS = ["How much did I spend on food this month?", "Compare this month with last month", "Am I on track for my goal?"];
 
-const CATEGORY_KEYWORDS: Record<Exclude<CategoryId, "other">, string[]> = {
+/** Extra words that point at one of the built-in categories (only used while that category still exists). */
+const CATEGORY_KEYWORDS: Record<string, string[]> = {
   food: ["food", "drink", "coffee", "eat", "restaurant", "snack", "cafe", "lunch", "dinner", "grocer"],
   housing: ["housing", "rent", "apartment"],
   utilities: ["utilit", "electric", "water", "internet", "wifi", "bill"],
@@ -43,8 +46,30 @@ function draftsNote(transactions: Transaction[], key: string, category?: Categor
   return n ? `The ${n === 1 ? "receipt draft is" : `${n} receipt drafts are`} excluded until you confirm ${n === 1 ? "it" : "them"}.` : "";
 }
 
+/**
+ * Which of the user's expense categories a question is about: by name first ("pets", "travel"), then by the
+ * usual words for the built-in ones ("coffee" -> Food & drinks). "Other" is never matched by name: it is too common a word.
+ */
+function findCategory(q: string, categories: Category[]): Category | undefined {
+  const expense = categories.filter((c) => c.type === "expense");
+  const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const c of expense) {
+    if (c.id === "other") continue;
+    const name = c.name.toLowerCase();
+    if (q.includes(name)) return c;
+    const words = name.split(/[^a-z0-9\u00c0-\u1ef9]+/).filter((w) => w.length >= 4);
+    if (words.length && words.some((w) => new RegExp(`\\b${escape(w)}`).test(q))) return c;
+  }
+  for (const c of expense) {
+    const words = CATEGORY_KEYWORDS[c.id];
+    if (words && has(q, words)) return c;
+  }
+  return undefined;
+}
+
 export function answerQuestion(question: string, ctx: AdvisorContext): string {
-  const { transactions, summary: s, goals, now } = ctx;
+  const { transactions, summary: s, goals, categories, now } = ctx;
+  const nameOf = (id: CategoryId) => categories.find((c) => c.id === id)?.name ?? "Unknown category";
   const q = question.toLowerCase();
   const lastMonth = has(q, ["last month", "previous month", "prior month"]);
   const curKey = currentMonthKey(now);
@@ -79,10 +104,10 @@ export function answerQuestion(question: string, ctx: AdvisorContext): string {
   }
 
   // 3. One category: spend, merchants, budget
-  const catEntry = (Object.entries(CATEGORY_KEYWORDS) as [CategoryId, string[]][]).find(([, words]) => has(q, words));
-  if (catEntry) {
-    const [category] = catEntry;
-    const label = CATEGORY_LABEL[category];
+  const mentioned = findCategory(q, categories);
+  if (mentioned) {
+    const category = mentioned.id;
+    const label = mentioned.name;
     const slice = a.slices.find((c) => c.category === category);
     const drafts = draftsNote(transactions, key, category);
     if (!slice) return [`You haven't recorded any ${label} spending ${where}${lastMonth ? "" : " yet"}.`, drafts].filter(Boolean).join(" ");
@@ -136,8 +161,8 @@ export function answerQuestion(question: string, ctx: AdvisorContext): string {
     const overs = s.budgets.filter((b) => b.over > 0);
     const near = s.budgets.filter((b) => b.state === "near_limit" || b.state === "at_limit");
     const parts: string[] = [];
-    parts.push(overs.length ? `${overs.length === 1 ? "One budget is" : `${overs.length} budgets are`} over in ${s.monthLabel}:\n${overs.map((b) => `• ${CATEGORY_LABEL[b.category]}: ${formatVnd(b.over)} over its ${formatVnd(b.limit)} limit`).join("\n")}` : `No budget is over its limit in ${s.monthLabel}.`);
-    if (near.length) parts.push(`Close to the limit: ${joinList(near.map((b) => `${CATEGORY_LABEL[b.category]} (${formatVnd(b.limit - b.spent)} left)`))}.`);
+    parts.push(overs.length ? `${overs.length === 1 ? "One budget is" : `${overs.length} budgets are`} over in ${s.monthLabel}:\n${overs.map((b) => `• ${nameOf(b.category)}: ${formatVnd(b.over)} over its ${formatVnd(b.limit)} limit`).join("\n")}` : `No budget is over its limit in ${s.monthLabel}.`);
+    if (near.length) parts.push(`Close to the limit: ${joinList(near.map((b) => `${nameOf(b.category)} (${formatVnd(b.limit - b.spent)} left)`))}.`);
     parts.push(`Across all budgets you've used ${s.budgetUsedPct}% of ${formatVnd(s.totalLimit)}, ${s.budgetRemaining < 0 ? `${formatVnd(-s.budgetRemaining)} over` : `${formatVnd(s.budgetRemaining)} remaining`}.`);
     return parts.join("\n\n");
   }
@@ -159,7 +184,7 @@ export function answerQuestion(question: string, ctx: AdvisorContext): string {
     if (!a.slices.length) return `There are no confirmed expenses recorded in ${period.label} yet.`;
     const top = a.slices[0];
     const m = a.merchants[0];
-    return `Your biggest category in ${period.label} is ${CATEGORY_LABEL[top.category]} at ${formatVnd(top.amount)} (${top.share}% of spending). Your biggest merchant is ${m.name} at ${formatVnd(m.amount)}.${a.merchants[1] ? ` Next: ${joinList(a.merchants.slice(1, 3).map((x) => `${x.name} ${formatVnd(x.amount)}`))}.` : ""}`;
+    return `Your biggest category in ${period.label} is ${nameOf(top.category)} at ${formatVnd(top.amount)} (${top.share}% of spending). Your biggest merchant is ${m.name} at ${formatVnd(m.amount)}.${a.merchants[1] ? ` Next: ${joinList(a.merchants.slice(1, 3).map((x) => `${x.name} ${formatVnd(x.amount)}`))}.` : ""}`;
   }
 
   // 9. Overview of the month
@@ -168,7 +193,7 @@ export function answerQuestion(question: string, ctx: AdvisorContext): string {
     if (!m.hasData) return `You haven't recorded any confirmed transactions in ${period.label}${lastMonth ? "" : " yet"}.`;
     const top = a.slices[0];
     const drafts = draftsNote(transactions, key);
-    const head = `In ${period.rangeLabel} ${mName} you've earned ${formatVnd(m.income)} and spent ${formatVnd(m.expenses)}, leaving ${formatVnd(Math.abs(m.net))} ${m.net >= 0 ? "ahead" : "short"}.${top ? ` ${CATEGORY_LABEL[top.category]} is your biggest cost at ${formatVnd(top.amount)} (${top.share}%).` : ""}`;
+    const head = `In ${period.rangeLabel} ${mName} you've earned ${formatVnd(m.income)} and spent ${formatVnd(m.expenses)}, leaving ${formatVnd(Math.abs(m.net))} ${m.net >= 0 ? "ahead" : "short"}.${top ? ` ${nameOf(top.category)} is your biggest cost at ${formatVnd(top.amount)} (${top.share}%).` : ""}`;
     const budgets = !lastMonth && s.budgets.length ? `\nBudgets: ${s.budgetUsedPct}% used, ${s.budgetRemaining >= 0 ? `${formatVnd(s.budgetRemaining)} remaining` : `${formatVnd(-s.budgetRemaining)} over`}.` : "";
     return [head + budgets, drafts].filter(Boolean).join("\n");
   }

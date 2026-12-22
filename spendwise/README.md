@@ -34,7 +34,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/advisor`          | SpendWise · Web · Advisor (ask questions about your recorded money; three suggested questions; Clear chat) |
 | `/accounts`         | SpendWise · Web · Accounts (balances per account, add / edit / delete account, monthly reconciliation, internal transfers, savings note) |
 | `/accounts/:id`     | One account: balance breakdown, recent activity, edit, transfer, delete |
-| `/settings`         | Placeholder (updated in the next step) |
+| `/settings`         | SpendWise · Web · Settings (profile, preferences, categories link, export your data, delete account, log out) |
+| `/settings/categories` | SpendWise · Web · Categories (list, add, edit, merge with a review step) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
@@ -123,19 +124,33 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - **Upgrading from an earlier step:** migration 6 gives every existing user the three accounts at 0đ and rebuilds the `transactions` table so `account` and `category` are plain text (needed for custom accounts now and custom categories in the Settings step). Receipt line items and all your data are kept; the migration checks foreign keys and aborts, rolled back, if anything would be left dangling
 - The demo account shows the design's numbers: its last month's cash and MoMo purchases were moved to Vietcombank in the sample data so the account balances match the design
 
+## Settings and Categories
+
+- **Profile**: change your name any time. Changing your **email** asks for your **current password** (wrong tries are limited to 5 per 15 minutes), because the email is how you log in and reset your password. There is no change-password screen in the design, so none was added
+- **Preferences**: currency and language are saved per user, but only **VND** and **English** are offered for now ("other currencies and languages aren't available yet"). The server refuses any other value
+- **Categories** (`/settings/categories`): every user starts with Food & drinks, Transport, Shopping, Utilities, Housing, Other (expense) and Income. **Add** a category (name up to 30 characters, unique per user ignoring capitals, type expense or income, one of 13 icons), **edit** its name and icon (the type can't change). Built-in categories can be renamed too. At most 40 per user
+- **Removing a category = merging it.** There is no plain delete, so no record is ever left without a category. **Merge** shows a review first (how many confirmed records and receipt drafts move, how much money, and what happens to budgets) and changes nothing until you confirm. It only merges categories of the same type, and it all happens in one database transaction. Budgets: if only the removed category had a budget it moves to the target; if both have one, the target keeps its own and the other is removed
+- Categories are used everywhere: the Add/Edit transaction drawer (expense vs income lists), filters, Budgets, Analytics, Dashboard, the Advisor (it understands your own category names) and receipt scanning (if the OCR guess isn't one of your categories the draft gets "Other" or your first expense category and a "Choose a category" flag)
+- **Export your data**: a ZIP with `transactions.csv`, `receipt_items.csv`, `transfers.csv`, `accounts.csv`, `budgets.csv`, `goals.csv`, `goal_savings.csv`, `categories.csv`, a `README.txt` and a `receipts/` folder with the original receipt images (150 MB cap). The date range (all time, this month, last month, last 3 months, this year, custom) applies to transactions, transfers and goal savings; accounts, budgets, goals and categories are exported as they are today. Files are UTF-8 with a BOM so Excel shows Vietnamese correctly, and any cell starting with `= + - @` is prefixed with `'` so a hostile merchant name can't run as a spreadsheet formula. Limited to 10 exports an hour
+- **Delete account** asks for your password, then permanently deletes the profile, every record and every stored receipt file, ends the session and returns to the login page with a confirmation. The same email can be registered again afterwards (it starts empty)
+- **Log out** ends the session on the server
+- Saved in `categories` plus `users.currency` / `users.language` (migration 7). **Upgrading:** every existing user gets the 7 default categories, VND and English; nothing else changes
+- `npm run test:api` covers categories, profile, preferences, export and account deletion; `npm run test:advisor` includes custom and merged categories
+
 ## Backend
 
 ### Database (SQLite, `better-sqlite3`, plain SQL)
 
 | Table            | Purpose |
 | ---------------- | ------- |
-| `users`          | name, unique email (case-insensitive), bcrypt password hash |
+| `users`          | name, unique email (case-insensitive), bcrypt password hash, currency and language preference |
 | `sessions`       | one row per logged-in browser: SHA-256 of the cookie token, user, expiry (30 days) |
 | `password_resets`| SHA-256 of the reset token, user, expiry (1 h), used-at |
 | `transactions`   | one row per transaction, always tied to a `user_id`; amount is an integer in đồng; receipt metadata + stored file name; optional printed details (address, time, number, subtotal, tax, discount) |
 | `transaction_items` | line items of a receipt (name, quantity, unit price, total) |
 | `accounts`       | the user's accounts: name, type, last 4 digits, starting balance (`user_id` + `id` is the key) |
 | `transfers`      | money moved between two of the user's own accounts (never a transaction) |
+| `categories`     | the user's categories: name (unique per user), type (expense / income), icon (`user_id` + `id` is the key) |
 
 The schema is created automatically on first start. Later changes go into the `MIGRATIONS` list in `src/server/db.ts`.
 
@@ -163,6 +178,12 @@ The schema is created automatically on first start. Later changes go into the `M
 | `GET/PATCH/DELETE /api/accounts/:id` | read / edit / delete (refused while it is used, and for the last account) |
 | `POST /api/transfers` | record a transfer `{from, to, amount, date, note}` |
 | `DELETE /api/transfers/:id` | delete a transfer |
+| `GET/POST /api/categories` | list / add a category `{name, type, icon}` |
+| `GET/PATCH /api/categories/:id` | read / edit name and icon |
+| `POST /api/categories/merge` | `{from, into, dryRun}`: preview (`dryRun: true`) or carry out a merge |
+| `GET/PATCH/DELETE /api/user` | profile / save profile (email change needs `currentPassword`) / delete the account (needs `password`) |
+| `PATCH /api/user/preferences` | `{currency, language}` (VND and English only) |
+| `GET /api/export?from=&to=` | download the ZIP of your data (10 an hour) |
 
 ### Security notes
 
@@ -180,7 +201,6 @@ The schema is created automatically on first start. Later changes go into the `M
 - Rate limiting is in memory (fine for one server; use Redis or the database for several)
 - SQLite is a file on disk: great for a single server or your own PC, but not for serverless hosts such as Vercel. Use a VPS/Docker with a volume, or move to Postgres
 - "Continue with Google" is still a placeholder
-- Budgets and Goals are fixed sample values; Analytics, Accounts and Settings are placeholders
 - Receipt scanning has only been tested against a stand-in OCR service (`npm run ocr:fake`), not against the real Python service
 - Set up HTTPS and back up `data/` when you host it
 

@@ -12,14 +12,13 @@ import ReceiptPaper from "@/components/receipts/ReceiptPaper";
 import { StatusPill } from "@/components/transactions/TransactionTable";
 import { api, ApiClientError } from "@/lib/api";
 import {
-  CATEGORY_LABEL,
-  EXPENSE_CATEGORIES,
   type ReceiptDetails,
   type Transaction,
   type TransactionCategory,
 } from "@/lib/data";
 import { formatBytes, formatDate, formatSignedVnd, formatVnd } from "@/lib/format";
 import { useAccounts } from "@/lib/accounts-store";
+import { useCategories } from "@/lib/categories-store";
 import { useTransactions } from "@/lib/store";
 
 const card = "rounded-2xl border border-ink-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]";
@@ -29,6 +28,7 @@ export default function TransactionDetailPage() {
   const router = useRouter();
   const { transactions, updateTransaction, deleteTransaction } = useTransactions();
   const { nameOf } = useAccounts();
+  const { categories, nameOf: categoryName } = useCategories();
   const { openEdit, showToast } = useShell();
 
   const base = transactions.find((t) => t.id === id);
@@ -88,7 +88,7 @@ export default function TransactionDetailPage() {
     setCategoryError(null);
     try {
       await updateTransaction(t.id, { category });
-      showToast("Category saved", `${t.title} is now in ${CATEGORY_LABEL[category]}. Your budgets are up to date.`);
+      showToast("Category saved", `${t.title} is now in ${categoryName(category)}. Your budgets are up to date.`);
     } catch (err) {
       setCategoryError(err instanceof ApiClientError ? err.message : "Couldn't save the category. Please try again.");
     } finally {
@@ -242,19 +242,17 @@ export default function TransactionDetailPage() {
               <select
                 id="detail-category"
                 value={category ?? t.category}
-                disabled={income || savingCategory}
+                disabled={savingCategory}
                 onChange={(e) => setCategory(e.target.value as TransactionCategory)}
                 className="h-10 min-w-[190px] flex-1 rounded-xl border border-ink-200 bg-white px-3 text-sm text-ink-900 focus:border-accent-500 focus:outline-none focus:ring-4 focus:ring-accent-100 disabled:bg-ink-100 disabled:text-ink-500"
               >
-                {income ? (
-                  <option value="income">{CATEGORY_LABEL.income}</option>
-                ) : (
-                  EXPENSE_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {CATEGORY_LABEL[c]}
+                {categories
+                  .filter((c) => c.type === t.type)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
                     </option>
-                  ))
-                )}
+                  ))}
               </select>
               <button
                 type="button"

@@ -5,6 +5,7 @@ import { ocrHealth, runOcr, toDraft } from "@/server/ocr";
 import { blockedFor, record } from "@/server/rateLimit";
 import { deleteReceiptFile, saveReceipt, sniff } from "@/server/receipts";
 import { accountExists, firstAccountId } from "@/server/accounts";
+import { fallbackExpenseCategory, getCategory } from "@/server/categories";
 import { createTransaction, getTransactionWithDetails, setReceipt, setReviewFlags } from "@/server/transactions";
 
 export const dynamic = "force-dynamic";
@@ -64,6 +65,14 @@ export const POST = handle(async (req) => {
     if (!fallback) throw new ApiError(400, "Add an account first, then scan the receipt.");
     draft.fields.account = fallback;
     if (!draft.flags.some((f) => f.field === "account")) draft.flags.push({ field: "account", message: "Choose the account you paid with." });
+  }
+
+  // Same for the category guess (Food & drinks, Transport, ...): if you merged it away, fall back and ask you to choose.
+  if (getCategory(user.id, draft.fields.category)?.type !== "expense") {
+    const fallback = fallbackExpenseCategory(user.id);
+    if (!fallback) throw new ApiError(400, "Add an expense category first, then scan the receipt.");
+    draft.fields.category = fallback;
+    if (!draft.flags.some((f) => f.field === "category")) draft.flags.push({ field: "category", message: "Choose a category." });
   }
 
   const saved = await saveReceipt(user.id, file);

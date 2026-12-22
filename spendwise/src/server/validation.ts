@@ -2,7 +2,6 @@ import { ApiError } from "./http";
 import { validateEmail, validateName, validateNewPassword } from "@/lib/validators";
 import type { AccountId, TransactionCategory, TransactionStatus } from "@/lib/data";
 
-const CATEGORIES: TransactionCategory[] = ["housing", "utilities", "shopping", "food", "transport", "other", "income"];
 const STATUSES: TransactionStatus[] = ["confirmed", "needs_review", "processing"];
 const MAX_AMOUNT = 100_000_000_000; // 100 billion VND
 
@@ -111,10 +110,9 @@ export function validateTransaction(input: Record<string, unknown>): Transaction
     if (date < "2000-01-01") errors.date = "Choose a date after 2000.";
   }
 
+  // Whether the category is one of this user's, and fits income vs expense, is checked where the user is known (server/transactions.ts).
   const category = input.category as TransactionCategory;
-  if (!CATEGORIES.includes(category)) errors.category = "Choose a category.";
-  else if (type === "income" && category !== "income") errors.category = "Income uses the Income category.";
-  else if (type === "expense" && category === "income") errors.category = "Choose an expense category.";
+  if (typeof category !== "string" || !category || category.length > 64) errors.category = "Choose a category.";
 
   // Whether the account really belongs to this user is checked where the user is known (server/transactions.ts).
   const account = input.account as AccountId;

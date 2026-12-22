@@ -3,6 +3,7 @@ import { newId } from "./security";
 import { receiptExists, type SavedReceipt } from "./receipts";
 import { fail, type TransactionFields } from "./validation";
 import { accountExists } from "./accounts";
+import { assertCategoryFits } from "./categories";
 import type { LineItem, ReceiptDetails, ReviewFlag, Transaction } from "@/lib/data";
 
 type Row = {
@@ -81,8 +82,14 @@ function assertOwnAccount(userId: string, account: string) {
   if (!accountExists(userId, account)) fail({ account: "Choose one of your accounts." });
 }
 
-export function createTransaction(userId: string, f: TransactionFields, details?: ReceiptDetails): Transaction {
+/** Account and category must both belong to this user, and the category must fit income vs expense. */
+function assertOwnReferences(userId: string, f: TransactionFields) {
   assertOwnAccount(userId, f.account);
+  assertCategoryFits(userId, f.type, f.category);
+}
+
+export function createTransaction(userId: string, f: TransactionFields, details?: ReceiptDetails): Transaction {
+  assertOwnReferences(userId, f);
   const db = getDb();
   const id = newId();
   const now = Date.now();
@@ -167,7 +174,7 @@ export function updateTransaction(
   f: TransactionFields,
   details?: ReceiptDetails,
 ): Transaction | null {
-  assertOwnAccount(userId, f.account);
+  assertOwnReferences(userId, f);
   const db = getDb();
   const changed = db.transaction(() => {
     const res = db
