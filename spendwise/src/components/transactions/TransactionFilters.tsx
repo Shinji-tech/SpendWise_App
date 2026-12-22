@@ -1,6 +1,7 @@
 "use client";
 
-import { ACCOUNTS, CATEGORY_LABEL, type AccountId, type TransactionCategory } from "@/lib/data";
+import { useAccounts } from "@/lib/accounts-store";
+import { CATEGORY_LABEL, type TransactionCategory } from "@/lib/data";
 import {
   DEFAULT_FILTERS,
   PRESET_LABEL,
@@ -17,6 +18,7 @@ type Props = { filters: Filters; onChange: (next: Filters) => void; now: Date };
 const CATEGORY_ORDER: TransactionCategory[] = ["food", "transport", "shopping", "utilities", "housing", "other", "income"];
 
 export default function TransactionFilters({ filters, onChange, now }: Props) {
+  const { accounts } = useAccounts();
   const set = <K extends keyof Filters>(key: K, value: Filters[K]) => onChange({ ...filters, [key]: value });
   const isDefault = filtersAreDefault(filters);
 
@@ -76,7 +78,7 @@ export default function TransactionFilters({ filters, onChange, now }: Props) {
           value={filters.account}
           active={filters.account !== "all"}
           onChange={(v) => set("account", v as Filters["account"])}
-          options={[{ value: "all", label: "All" }, ...ACCOUNTS.map((a: { id: AccountId; name: string }) => ({ value: a.id, label: a.name }))]}
+          options={[{ value: "all", label: "All" }, ...accounts.map((a) => ({ value: a.id, label: a.name }))]}
         />
         <FilterSelect
           label="Date"

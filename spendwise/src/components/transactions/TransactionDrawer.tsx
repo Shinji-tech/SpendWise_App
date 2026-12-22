@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ACCOUNTS,
   CATEGORY_LABEL,
   EXPENSE_CATEGORIES,
   isDraft,
@@ -13,6 +12,7 @@ import {
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ApiClientError } from "@/lib/api";
 import { formatBytes, formatDate, formatVnd, toISODate } from "@/lib/format";
+import { useAccounts } from "@/lib/accounts-store";
 import { useTransactions } from "@/lib/store";
 import { ChevronDownIcon, CloseIcon, FileIcon, PaperclipIcon, TrashIcon } from "../app-icons";
 import Alert from "../Alert";
@@ -50,6 +50,7 @@ function Labeled({ label, htmlFor, error, children }: { label: string; htmlFor: 
 /** Slide-over used for both "Add transaction" and "Edit transaction". */
 export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
   const { transactions, now, addTransaction, updateTransaction, deleteTransaction } = useTransactions();
+  const { accounts } = useAccounts();
   const existing = mode.kind === "edit" ? transactions.find((t) => t.id === mode.id) : undefined;
   const editing = mode.kind === "edit";
   const draft = existing ? isDraft(existing) : false;
@@ -371,7 +372,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                 <option value="" disabled>
                   Select account
                 </option>
-                {ACCOUNTS.map((a) => (
+                {accounts.map((a) => (
                   <option key={a.id} value={a.id} className="text-ink-900">
                     {a.name}
                   </option>

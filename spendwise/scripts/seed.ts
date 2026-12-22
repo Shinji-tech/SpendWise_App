@@ -6,7 +6,8 @@
  *
  * Accounts you register yourself start empty and are never touched by this script.
  */
-import { buildDemoGoals, buildSeed, DEMO_BUDGETS } from "../src/lib/data";
+import { buildDemoGoals, buildDemoTransfers, buildSeed, DEMO_BUDGETS } from "../src/lib/data";
+import { createDefaultAccounts, createTransfer, listTransfers } from "../src/server/accounts";
 import { createBudget, listBudgets } from "../src/server/budgets";
 import { addContribution, createGoal, listGoals } from "../src/server/goals";
 import { getDb } from "../src/server/db";
@@ -33,8 +34,11 @@ async function main() {
       await hashPassword(DEMO.password),
       Date.now(),
     );
+    createDefaultAccounts(id);
     user = { id };
   }
+  // Demo bank account: show the "ending 4826" detail from the Accounts design.
+  db.prepare("UPDATE accounts SET last4 = '4826' WHERE user_id = ? AND id = 'vietcombank' AND last4 IS NULL").run(user.id);
 
   const has = db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ?").get(user.id) as { n: number };
   if (has.n > 0) {
@@ -55,6 +59,12 @@ async function main() {
       }
     })();
     console.log(`Added ${rows.length} sample transactions.`);
+  }
+
+  if (listTransfers(user.id).length === 0) {
+    const transfers = buildDemoTransfers(new Date());
+    for (const t of transfers) createTransfer(user.id, t);
+    console.log(`Added ${transfers.length} sample transfers.`);
   }
 
   if (listBudgets(user.id).length === 0) {

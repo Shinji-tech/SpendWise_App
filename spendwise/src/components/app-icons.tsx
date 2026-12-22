@@ -192,3 +192,28 @@ export const FileIcon = (p: P) => (
     <path d="M14 3v5h5" />
   </Svg>
 );
+export const WalletIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 7.500A2.500 2.500 0 0 1 6.500 5H18v3" />
+    <path d="M4 7.500V17a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6.500A2.500 2.500 0 0 1 4 7.500Z" />
+    <circle cx="16" cy="13.500" r="1" />
+  </Svg>
+);
+export const PhoneIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="7" y="3" width="10" height="18" rx="2" />
+    <path d="M11 18h2" />
+  </Svg>
+);
+export const TransferIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 8h14m0 0-3.500-3.500M18 8l-3.500 3.500" />
+    <path d="M20 16H6m0 0 3.500-3.500M6 16l3.500 3.500" />
+  </Svg>
+);
+export const EditIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 20h4L19 9l-4-4L4 16v4Z" />
+    <path d="m13.500 6.500 4 4" />
+  </Svg>
+);

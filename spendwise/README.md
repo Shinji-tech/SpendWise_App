@@ -32,7 +32,9 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/goals`            | SpendWise · Web · Goals (saving goals, Add savings, Create / Edit / Delete goal, empty state) |
 | `/analytics`        | SpendWise · Web · Analytics (month selector, category breakdown, income vs. expenses, month-to-month comparison, top merchants) |
 | `/advisor`          | SpendWise · Web · Advisor (ask questions about your recorded money; three suggested questions; Clear chat) |
-| `/accounts`, `/settings` | Placeholders (updated in the next steps) |
+| `/accounts`         | SpendWise · Web · Accounts (balances per account, add / edit / delete account, monthly reconciliation, internal transfers, savings note) |
+| `/accounts/:id`     | One account: balance breakdown, recent activity, edit, transfer, delete |
+| `/settings`         | Placeholder (updated in the next step) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
 
@@ -107,6 +109,20 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - To use a real model later, replace the body of `answerQuestion` and keep its signature (`question`, `{transactions, summary, goals, now}` → text)
 - `npm run test:advisor` checks the answers against the Advisor design's examples, drafts, empty data and odd input
 
+## Accounts
+
+- Every user starts with **Cash**, **Vietcombank** (bank) and **MoMo** (e-wallet), each at 0đ. **Add account** creates more (cash, bank account or e-wallet; at most 20). A bank or e-wallet can carry its **last 4 digits only** ("Bank · ending 4826"), never a full account number. Names are unique per user (capitals ignored)
+- Nothing is connected to a bank: balances are **tracked by hand**. An account's balance = its **starting balance** (what it held before your first recorded transaction) + confirmed income − confirmed expenses + transfers in − transfers out. Receipt drafts are never counted
+- **Transfer between accounts** moves money between two of your own accounts. A transfer is **not** a transaction: it never appears in income, expenses, budgets, analytics, the advisor or the Transactions list, and it never changes the total balance. It can be deleted (not edited: delete and add again). If it is more than the recorded balance of the source account you get a warning, not a block, because your records may simply be behind
+- **Reconciliation** (the month so far): opening balance on the 1st (all starting balances + everything recorded before that day) + recorded income − confirmed expenses = current balance, which is checked against the sum of your accounts. The page also lists this month's transfers and each account's expenses
+- **View account** opens `/accounts/:id`: the balance breakdown (starting balance, income, expenses, transfers in and out), the 10 latest items, a link to the Transactions list filtered to that account (`/transactions?account=<id>`), **Edit account** (name, type, last 4, starting balance) and **Delete account**
+- An account **can only be deleted when nothing uses it** (no transactions, drafts or transfers) and never the last one, so no history is lost silently. The message says what still uses it
+- The Dashboard's Balance tile = all starting balances + all confirmed income − expenses, so it always equals the Accounts total
+- Receipt scanning guesses the account from the payment method; if that account isn't one of yours (renamed or deleted) the draft gets your first account and an "Choose the account you paid with" flag
+- Saved per user in `accounts` and `transfers` (migration 6). `npm run test:accounts` checks the maths against the Accounts design (Cash 850,000 / Vietcombank 13,950,000 / MoMo 80,000, total 14,880,000, opening 7,200,000)
+- **Upgrading from an earlier step:** migration 6 gives every existing user the three accounts at 0đ and rebuilds the `transactions` table so `account` and `category` are plain text (needed for custom accounts now and custom categories in the Settings step). Receipt line items and all your data are kept; the migration checks foreign keys and aborts, rolled back, if anything would be left dangling
+- The demo account shows the design's numbers: its last month's cash and MoMo purchases were moved to Vietcombank in the sample data so the account balances match the design
+
 ## Backend
 
 ### Database (SQLite, `better-sqlite3`, plain SQL)
@@ -118,6 +134,8 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `password_resets`| SHA-256 of the reset token, user, expiry (1 h), used-at |
 | `transactions`   | one row per transaction, always tied to a `user_id`; amount is an integer in đồng; receipt metadata + stored file name; optional printed details (address, time, number, subtotal, tax, discount) |
 | `transaction_items` | line items of a receipt (name, quantity, unit price, total) |
+| `accounts`       | the user's accounts: name, type, last 4 digits, starting balance (`user_id` + `id` is the key) |
+| `transfers`      | money moved between two of the user's own accounts (never a transaction) |
 
 The schema is created automatically on first start. Later changes go into the `MIGRATIONS` list in `src/server/db.ts`.
 
@@ -141,6 +159,10 @@ The schema is created automatically on first start. Later changes go into the `M
 | `GET/PATCH/DELETE /api/goals/:id` | goal with its savings / edit / delete |
 | `GET/POST /api/goals/:id/contributions` | list savings / add savings `{amount, date, note}` (never more than what is left) |
 | `DELETE /api/goals/:id/contributions/:cid` | remove one saving |
+| `GET/POST /api/accounts` | list accounts **and transfers** / add an account `{name, kind, last4, opening}` |
+| `GET/PATCH/DELETE /api/accounts/:id` | read / edit / delete (refused while it is used, and for the last account) |
+| `POST /api/transfers` | record a transfer `{from, to, amount, date, note}` |
+| `DELETE /api/transfers/:id` | delete a transfer |
 
 ### Security notes
 

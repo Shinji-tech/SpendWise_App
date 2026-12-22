@@ -12,6 +12,7 @@
     "db:reset": "tsx scripts/seed.ts --reset",
     "test:analytics": "tsx scripts/analytics-test.ts",
     "test:advisor": "tsx scripts/advisor-test.ts",
+    "test:accounts": "tsx scripts/accounts-test.ts",
     "test:api": "node scripts/api-smoke-test.mjs",
     "ocr:fake": "node scripts/fake-ocr-server.mjs",
     "test:scan": "node scripts/run-scan-test.mjs"

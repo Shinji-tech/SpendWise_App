@@ -1,12 +1,13 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useShell } from "@/components/AppShell";
 import Pagination from "@/components/transactions/Pagination";
 import TransactionFilters from "@/components/transactions/TransactionFilters";
 import TransactionTable from "@/components/transactions/TransactionTable";
 import type { TransactionCategory } from "@/lib/data";
+import { useAccounts } from "@/lib/accounts-store";
 import { formatVnd } from "@/lib/format";
 import { useTransactions } from "@/lib/store";
 import {
@@ -23,10 +24,16 @@ import {
 
 export default function TransactionsPage() {
   const { transactions, now } = useTransactions();
+  const { accounts, nameOf } = useAccounts();
+  const params = useSearchParams();
   const { summary, openAdd } = useShell();
   const router = useRouter();
 
-  const [filters, setFiltersState] = useState<Filters>(DEFAULT_FILTERS);
+  const [filters, setFiltersState] = useState<Filters>(() => {
+    // "View account" on the Accounts page opens this list already filtered to that account.
+    const wanted = params.get("account");
+    return wanted && accounts.some((a) => a.id === wanted) ? { ...DEFAULT_FILTERS, account: wanted } : DEFAULT_FILTERS;
+  });
   const [sort, setSort] = useState<SortState>({ key: "date", dir: "desc" });
   const [page, setPage] = useState(1);
 
@@ -35,7 +42,7 @@ export default function TransactionsPage() {
     setPage(1);
   };
 
-  const sorted = useMemo(() => sortTransactions(applyFilters(transactions, filters, now), sort), [transactions, filters, now, sort]);
+  const sorted = useMemo(() => sortTransactions(applyFilters(transactions, filters, now, nameOf), sort), [transactions, filters, now, sort, nameOf]);
   const counts = countRecords(sorted);
   const pageCount = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const current = Math.min(page, pageCount);

@@ -12,7 +12,6 @@ import ReceiptPaper from "@/components/receipts/ReceiptPaper";
 import ZoomModal from "@/components/receipts/ZoomModal";
 import { api, ApiClientError } from "@/lib/api";
 import {
-  ACCOUNTS,
   CATEGORY_LABEL,
   EXPENSE_CATEGORIES,
   type AccountId,
@@ -21,6 +20,7 @@ import {
   type TransactionCategory,
 } from "@/lib/data";
 import { formatBytes, formatVnd, toISODate } from "@/lib/format";
+import { useAccounts } from "@/lib/accounts-store";
 import { useTransactions } from "@/lib/store";
 
 type Row = { name: string; quantity: number | null; unitPrice: number | null; total: number | null };
@@ -59,6 +59,7 @@ export default function ReceiptReviewPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { updateTransaction, deleteTransaction } = useTransactions();
+  const { accounts } = useAccounts();
   const { showToast } = useShell();
 
   const [tx, setTx] = useState<Transaction | null>(null);
@@ -544,7 +545,7 @@ export default function ReceiptReviewPage() {
                   <option value="" disabled>
                     Select account
                   </option>
-                  {ACCOUNTS.map((a) => (
+                  {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
                     </option>

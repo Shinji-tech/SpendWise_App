@@ -1,7 +1,8 @@
 import { getDb } from "./db";
 import { newId } from "./security";
 import { receiptExists, type SavedReceipt } from "./receipts";
-import type { TransactionFields } from "./validation";
+import { fail, type TransactionFields } from "./validation";
+import { accountExists } from "./accounts";
 import type { LineItem, ReceiptDetails, ReviewFlag, Transaction } from "@/lib/data";
 
 type Row = {
@@ -75,7 +76,13 @@ export function insertItems(userId: string, transactionId: string, items: LineIt
   items.forEach((it, i) => stmt.run(newId(), transactionId, userId, i, it.name, it.quantity, it.unitPrice, it.total));
 }
 
+/** The account must be one of this user's own accounts. */
+function assertOwnAccount(userId: string, account: string) {
+  if (!accountExists(userId, account)) fail({ account: "Choose one of your accounts." });
+}
+
 export function createTransaction(userId: string, f: TransactionFields, details?: ReceiptDetails): Transaction {
+  assertOwnAccount(userId, f.account);
   const db = getDb();
   const id = newId();
   const now = Date.now();
@@ -160,6 +167,7 @@ export function updateTransaction(
   f: TransactionFields,
   details?: ReceiptDetails,
 ): Transaction | null {
+  assertOwnAccount(userId, f.account);
   const db = getDb();
   const changed = db.transaction(() => {
     const res = db

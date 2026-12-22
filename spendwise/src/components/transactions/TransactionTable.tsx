@@ -1,12 +1,12 @@
 "use client";
 
 import {
-  ACCOUNT_LABEL,
   CATEGORY_LABEL,
   type Transaction,
   type TransactionCategory,
   type TransactionStatus,
 } from "@/lib/data";
+import { useAccounts } from "@/lib/accounts-store";
 import { formatDate, formatSignedVnd } from "@/lib/format";
 import type { SortKey, SortState } from "@/lib/transactions";
 import { ArrowUpIcon, ReceiptIcon } from "../app-icons";
@@ -74,6 +74,7 @@ type Props = {
 };
 
 export default function TransactionTable({ rows, sort, onSort, onOpen, onCategory }: Props) {
+  const { nameOf } = useAccounts();
   return (
     <div role="table" aria-label="Transaction records">
       <div role="rowgroup" className="hidden lg:block">
@@ -148,7 +149,7 @@ export default function TransactionTable({ rows, sort, onSort, onOpen, onCategor
               </div>
 
               <div role="cell" className="hidden truncate pl-3 text-xs text-ink-700 lg:block">
-                {ACCOUNT_LABEL[t.account]}
+                {nameOf(t.account)}
               </div>
 
               <div role="cell" className="hidden items-center gap-2.5 lg:flex">
@@ -164,7 +165,7 @@ export default function TransactionTable({ rows, sort, onSort, onOpen, onCategor
                 <span aria-hidden="true">·</span>
                 <span>{formatDate(t.date)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{ACCOUNT_LABEL[t.account]}</span>
+                <span>{nameOf(t.account)}</span>
                 {t.receipt && <ReceiptIcon className="h-4 w-4 text-ink-400" />}
                 <StatusPill status={t.status} />
               </div>
