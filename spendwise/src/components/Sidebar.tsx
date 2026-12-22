@@ -16,7 +16,7 @@ import {
   TransactionsIcon,
 } from "./app-icons";
 
-type Item = { label: string; icon: ComponentType<{ className?: string }> } & ({ href: string } | { action: "advisor" });
+type Item = { label: string; href: string; icon: ComponentType<{ className?: string }> };
 
 export const NAV: Item[] = [
   { label: "Dashboard", href: "/dashboard", icon: DashboardIcon },
@@ -25,7 +25,7 @@ export const NAV: Item[] = [
   { label: "Budgets", href: "/budgets", icon: BudgetsIcon },
   { label: "Goals", href: "/goals", icon: GoalsIcon },
   { label: "Analytics", href: "/analytics", icon: AnalyticsIcon },
-  { label: "Advisor", action: "advisor", icon: SparkleIcon },
+  { label: "Advisor", href: "/advisor", icon: SparkleIcon },
   { label: "Accounts", href: "/accounts", icon: AccountsIcon },
   { label: "Settings", href: "/settings", icon: SettingsIcon },
 ];
@@ -35,7 +35,7 @@ const itemCls = (active: boolean) =>
     active ? "bg-accent-50 text-accent-700" : "text-ink-700 hover:bg-ink-100"
   }`;
 
-export default function Sidebar({ onNavigate, onOpenAdvisor }: { onNavigate: () => void; onOpenAdvisor: () => void }) {
+export default function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const pathname = usePathname();
 
   return (
@@ -50,22 +50,6 @@ export default function Sidebar({ onNavigate, onOpenAdvisor }: { onNavigate: () 
       <nav aria-label="Main" className="flex-1 space-y-0.5 overflow-y-auto px-2.5">
         {NAV.map((item) => {
           const Icon = item.icon;
-          if ("action" in item) {
-            return (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  onNavigate();
-                  onOpenAdvisor();
-                }}
-                className={itemCls(false)}
-              >
-                <Icon className="h-[18px] w-[18px]" />
-                {item.label}
-              </button>
-            );
-          }
           const active = pathname === item.href;
           return (
             <Link key={item.label} href={item.href} onClick={onNavigate} aria-current={active ? "page" : undefined} className={itemCls(active)}>

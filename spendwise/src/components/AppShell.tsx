@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { signOut, type Session } from "@/lib/auth";
 import { summarize, type Summary } from "@/lib/finance";
+import { AdvisorProvider } from "@/lib/advisor-store";
 import { useBudgets } from "@/lib/budgets-store";
 import { useGoals } from "@/lib/goals-store";
 import { useTransactions } from "@/lib/store";
@@ -84,85 +85,88 @@ export default function AppShell({ children, user }: { children: ReactNode; user
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-ink-100/60">
-      {/* Sidebar: static on desktop, slide-over on mobile */}
-      {navOpen && <div className="fixed inset-0 z-30 bg-ink-900/40 lg:hidden" onClick={() => setNavOpen(false)} aria-hidden="true" />}
-      <aside
-        className={`fixed inset-y-0 left-0 z-40 w-60 border-r border-ink-200 transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 ${
-          navOpen ? "translate-x-0" : "-translate-x-full"
-        }`}
-      >
-        <Sidebar onNavigate={() => setNavOpen(false)} onOpenAdvisor={() => setAdvisorOpen(true)} />
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-ink-200 bg-white px-4 sm:px-6">
-          <button
-            type="button"
-            onClick={() => setNavOpen(true)}
-            aria-label="Open menu"
-            className="rounded-lg p-2 text-ink-700 hover:bg-ink-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400 lg:hidden"
-          >
-            <MenuIcon className="h-5 w-5" />
-          </button>
-          <div className="flex flex-1 justify-end sm:justify-start">
-            <SearchBox />
-          </div>
-          <button
-            type="button"
-            onClick={openAdd}
-            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-accent-600 px-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 sm:px-4"
-          >
-            <PlusIcon className="h-4 w-4" />
-            <span className="hidden sm:inline">Add transaction</span>
-            <span className="sm:hidden">Add</span>
-          </button>
-          <UserMenu
-            session={session}
-            onSignOut={async () => {
-              try {
-                await signOut(); // deletes the session on the server
-              } finally {
-                router.push("/login");
-                router.refresh();
-              }
-            }}
-          />
-        </header>
-
-        <main className="flex-1 overflow-y-auto px-4 py-3 sm:px-6">
-          <div className="mx-auto max-w-[1280px]">
-            <ShellContext.Provider value={shell}>{children}</ShellContext.Provider>
-          </div>
-        </main>
-      </div>
-
-      <AdvisorChat open={advisorOpen} onOpenChange={setAdvisorOpen} summary={summary} now={now} firstName={firstName} />
-
-      {drawer && (
-        <TransactionDrawer
-          key={drawer.kind === "edit" ? drawer.id : "add"}
-          mode={drawer}
-          onClose={() => setDrawer(null)}
-          onToast={showToast}
-        />
-      )}
-
-      {toast && (
-        <div
-          role={toast.tone === "error" ? "alert" : "status"}
-          className={`fixed bottom-6 left-1/2 z-[90] flex w-[min(92vw,420px)] -translate-x-1/2 animate-fade-up items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${
-            toast.tone === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+    <AdvisorProvider context={{ transactions, summary, goals: gl.goals, now }}>
+      <div className="flex h-screen overflow-hidden bg-ink-100/60">
+        {/* Sidebar: static on desktop, slide-over on mobile */}
+        {navOpen && <div className="fixed inset-0 z-30 bg-ink-900/40 lg:hidden" onClick={() => setNavOpen(false)} aria-hidden="true" />}
+        <aside
+          className={`fixed inset-y-0 left-0 z-40 w-60 border-r border-ink-200 transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0 ${
+            navOpen ? "translate-x-0" : "-translate-x-full"
           }`}
         >
-          <CheckIcon className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
-            <p className="font-semibold">{toast.title}</p>
-            {toast.description && <p className="mt-0.5 text-[13px] opacity-90">{toast.description}</p>}
-          </div>
+          <Sidebar onNavigate={() => setNavOpen(false)} />
+        </aside>
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-ink-200 bg-white px-4 sm:px-6">
+            <button
+              type="button"
+              onClick={() => setNavOpen(true)}
+              aria-label="Open menu"
+              className="rounded-lg p-2 text-ink-700 hover:bg-ink-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400 lg:hidden"
+            >
+              <MenuIcon className="h-5 w-5" />
+            </button>
+            <div className="flex flex-1 justify-end sm:justify-start">
+              <SearchBox />
+            </div>
+            <button
+              type="button"
+              onClick={openAdd}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-accent-600 px-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-accent-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent-200 sm:px-4"
+            >
+              <PlusIcon className="h-4 w-4" />
+              <span className="hidden sm:inline">Add transaction</span>
+              <span className="sm:hidden">Add</span>
+            </button>
+            <UserMenu
+              session={session}
+              onSignOut={async () => {
+                try {
+                  await signOut(); // deletes the session on the server
+                } finally {
+                  router.push("/login");
+                  router.refresh();
+                }
+              }}
+            />
+          </header>
+
+          <main className="flex-1 overflow-y-auto px-4 py-3 sm:px-6">
+            <div className="mx-auto max-w-[1280px]">
+              <ShellContext.Provider value={shell}>{children}</ShellContext.Provider>
+            </div>
+          </main>
         </div>
-      )}
-    </div>
+
+        <AdvisorChat open={advisorOpen} onOpenChange={setAdvisorOpen} firstName={firstName} />
+
+        {drawer && (
+          <TransactionDrawer
+            key={drawer.kind === "edit" ? drawer.id : "add"}
+            mode={drawer}
+            onClose={() => setDrawer(null)}
+            onToast={showToast}
+          />
+        )}
+
+        {toast && (
+          <div
+            role={toast.tone === "error" ? "alert" : "status"}
+            className={`fixed bottom-6 left-1/2 z-[90] flex w-[min(92vw,420px)] -translate-x-1/2 animate-fade-up items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${
+              toast.tone === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+            }`}
+          >
+            <CheckIcon className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">{toast.title}</p>
+              {toast.description && <p className="mt-0.5 text-[13px] opacity-90">{toast.description}</p>}
+            </div>
+          </div>
+        )}
+      </div>
+
+    </AdvisorProvider>
   );
 }
 

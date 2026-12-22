@@ -31,6 +31,7 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `/budgets`          | SpendWise · Web · Budgets (monthly limit per category, Create / Edit / Delete budget, empty and over-budget states) |
 | `/goals`            | SpendWise · Web · Goals (saving goals, Add savings, Create / Edit / Delete goal, empty state) |
 | `/analytics`        | SpendWise · Web · Analytics (month selector, category breakdown, income vs. expenses, month-to-month comparison, top merchants) |
+| `/advisor`          | SpendWise · Web · Advisor (ask questions about your recorded money; three suggested questions; Clear chat) |
 | `/accounts`, `/settings` | Placeholders (updated in the next steps) |
 
 `/` redirects to `/dashboard` when logged in, otherwise to `/login`. `/reset-password?token=…` is the page the reset link opens.
@@ -49,7 +50,7 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - Fits a 1440×800 screen without scrolling; reflows to a slide-out sidebar on mobile
 - **Add transaction** (expense or income) updates every figure live: totals, balance, category bars, chart, budgets, recent list
 - Search filters transactions as you type (press `/` to focus it)
-- Floating **advisor bubble** (bottom-right, also opened from the sidebar). `src/lib/advisor.ts` answers from your recorded numbers; replace `answerQuestion` with a real AI call when ready
+- Floating **advisor bubble** (bottom-right). It shows the same conversation as the Advisor page and has an "Open full page" link; it hides itself on `/advisor`. See the Advisor section
 - Account menu with log out (deletes the session on the server); logged-out visits redirect to `/login`
 - Dashboard accent colour is `accent` in `tailwind.config.ts` (green; the advisor bubble stays blue via `blue-*` classes)
 - Figures are computed in the browser from your transactions, which are loaded from the database. Budgets and Saving goals are still fixed sample values in `src/lib/data.ts` (they need their own tables later)
@@ -96,6 +97,15 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - **Edit goal** also lists the savings added so far, so a mistaken one can be removed. Deleting a goal deletes its savings history but never touches balances
 - Saved per user in the database (`goals` and `goal_contributions`, migration 5). **New accounts start with no goals**; `npm run db:seed` adds two demo goals whose dates are relative to today
 - The Dashboard's Saving goals card and the Advisor read these goals
+
+## Advisor
+
+- The sidebar's **Advisor** opens a full page: three suggested questions (food this month, compare with last month, am I on track for my goal), the conversation, and a message box (Enter sends, Shift+Enter adds a line, 300 characters max)
+- It is **rule-based, not AI**: `src/lib/advisor.ts` reads the question for a topic (a category, month comparison, budgets, goals, balance, income, biggest expense, receipts waiting for review) and answers with numbers from your own records. It never invents a figure; if it doesn't know it says so. The card is therefore titled "Financial Advisor", not "AI Financial Advisor"
+- Receipt drafts are never counted, and an answer says when drafts were left out. Savings goals use their saved amount and deadline; the advisor says it can't see your future income
+- The conversation lives in memory only (`src/lib/advisor-store.tsx`): nothing you ask is saved, a refresh starts a new one, and **Clear chat** empties it. The floating bubble and the page share it
+- To use a real model later, replace the body of `answerQuestion` and keep its signature (`question`, `{transactions, summary, goals, now}` → text)
+- `npm run test:advisor` checks the answers against the Advisor design's examples, drafts, empty data and odd input
 
 ## Backend
 

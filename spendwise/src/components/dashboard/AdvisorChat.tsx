@@ -1,42 +1,28 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { answerQuestion, SUGGESTIONS } from "@/lib/advisor";
-import { useGoals } from "@/lib/goals-store";
-import type { Summary } from "@/lib/finance";
+import { SUGGESTIONS } from "@/lib/advisor";
+import { useAdvisor } from "@/lib/advisor-store";
 import { CloseIcon, SendIcon, SparkleIcon } from "../app-icons";
-
-type Message = { id: number; role: "user" | "advisor"; text: string };
 
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  summary: Summary;
-  now: Date;
   firstName: string;
 };
 
 /** Floating advisor: round bubble bottom-right that opens a small chat panel. */
-export default function AdvisorChat({ open, onOpenChange, summary, now, firstName }: Props) {
-  const { goals } = useGoals();
-  const [messages, setMessages] = useState<Message[]>(() => [
-    {
-      id: 0,
-      role: "advisor",
-      text: `Hi ${firstName}! Ask me anything about your recorded transactions or saving goals.`,
-    },
-  ]);
+export default function AdvisorChat({ open, onOpenChange, firstName }: Props) {
+  const pathname = usePathname();
+  const { messages: chat, typing, ask: send } = useAdvisor();
+  const greeting = { id: -1, role: "advisor" as const, text: `Hi ${firstName}! Ask me anything about your recorded transactions or saving goals.` };
+  const messages = [greeting, ...chat];
   const [draft, setDraft] = useState("");
-  const [typing, setTyping] = useState(false);
-  const nextId = useRef(1);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLButtonElement>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-  }, []);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
@@ -59,15 +45,8 @@ export default function AdvisorChat({ open, onOpenChange, summary, now, firstNam
   }, [open, onOpenChange]);
 
   function ask(text: string) {
-    const question = text.trim();
-    if (!question || typing) return;
-    setMessages((m) => [...m, { id: nextId.current++, role: "user", text: question }]);
+    send(text);
     setDraft("");
-    setTyping(true);
-    timer.current = setTimeout(() => {
-      setMessages((m) => [...m, { id: nextId.current++, role: "advisor", text: answerQuestion(question, summary, now, goals) }]);
-      setTyping(false);
-    }, 650);
   }
 
   function onSubmit(e: FormEvent) {
@@ -75,7 +54,10 @@ export default function AdvisorChat({ open, onOpenChange, summary, now, firstNam
     ask(draft);
   }
 
-  const onlyGreeting = messages.length === 1;
+  const onlyGreeting = chat.length === 0;
+
+  // The Advisor page is the full version of this chat, so the bubble steps aside there.
+  if (pathname === "/advisor") return null;
 
   return (
     <>
@@ -93,6 +75,9 @@ export default function AdvisorChat({ open, onOpenChange, summary, now, firstNam
               <p className="text-sm font-semibold leading-4">SpendWise Advisor</p>
               <p className="text-xs text-blue-100">Answers from your recorded data</p>
             </div>
+            <Link href="/advisor" onClick={() => onOpenChange(false)} className="rounded-lg px-2 py-1 text-xs font-medium text-white/90 hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
+              Open full page
+            </Link>
             <button
               type="button"
               onClick={() => onOpenChange(false)}
