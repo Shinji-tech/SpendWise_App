@@ -15,8 +15,10 @@ export const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 
 /**
  * Receipt reader (the separate Python OCR service, see README). Start it with
- * `uvicorn api.app:app --port 8000` inside the vietnamese_receipt_ocr folder.
+ * `uvicorn api.app:app --port 8000` inside the receipt_ocr folder.
  */
 export const OCR_API_URL = (process.env.OCR_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 /** The first request can be slow while the models load, so this is generous. */
 export const OCR_TIMEOUT_MS = Number(process.env.OCR_TIMEOUT_MS ?? 120_000);
+/** Shared secret for a remotely hosted OCR service. */
+export const OCR_API_KEY = process.env.OCR_API_KEY ?? "";

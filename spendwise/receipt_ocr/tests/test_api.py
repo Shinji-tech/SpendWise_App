@@ -36,14 +36,15 @@ def png_bytes(size=(300, 400), fmt="PNG"):
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path / "corr", preload=False)
+    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path / "corr", preload=False,
+                     api_key="", examples=True)
     with TestClient(app) as c:
         c.corr = tmp_path / "corr"
         yield c
 
 
-def upload(client, data, name="r.png", url="/api/receipts/ocr", **form):
-    return client.post(url, files={"file": (name, data, "application/octet-stream")}, data=form)
+def upload(client, data, name="r.png", url="/api/receipts/ocr", headers=None, **form):
+    return client.post(url, files={"file": (name, data, "application/octet-stream")}, data=form, headers=headers)
 
 
 def test_health_before_and_after_first_use(client):
@@ -59,6 +60,22 @@ def test_ocr_returns_the_pipeline_result(client):
     assert r.status_code == 200 and body["meta"]["status"] == "ok"
     assert body["total_amount"] == 50000 and body["items"][0]["item_name"] == "Sữa tươi không đường"
     assert body["meta"]["image"] == "name.png"            # client-side path components are dropped
+
+
+def test_ocr_api_key_is_required_when_configured(tmp_path):
+    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path, preload=False, api_key="secret")
+    with TestClient(app) as c:
+        assert upload(c, png_bytes()).status_code == 401
+        assert upload(c, png_bytes(), headers={"x-api-key": "wrong"}).status_code == 401
+        assert upload(c, png_bytes(), headers={"x-api-key": "secret"}).status_code == 200
+        assert c.get("/api/health").json()["state"] == "ready"
+        assert "Receipt OCR test" not in c.get("/").text
+
+
+def test_bearer_api_key_is_accepted(tmp_path):
+    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path, preload=False, api_key="secret")
+    with TestClient(app) as c:
+        assert upload(c, png_bytes(), headers={"authorization": "Bearer secret"}).status_code == 200
 
 
 @pytest.mark.parametrize("data,code", [(b"", 400), (b"not an image at all", 415),
@@ -118,6 +135,22 @@ def test_save_example_with_consent(client):
     assert saved["merchant_name"] == "SIÊU THỊ MINH AN" and saved["total_amount"] == 50000
     assert "evil_key" not in saved and saved["label_status"] == "user_confirmed_unreviewed"
     assert (folder / "receipt.png").exists() and (folder / "ocr_output.json").exists()
+
+
+def test_save_example_is_disabled_by_default(tmp_path):
+    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path, preload=False, api_key="", examples=False)
+    with TestClient(app) as c:
+        r = upload(c, png_bytes(), url="/api/receipts/example", corrected="{}", consent="true")
+        assert r.status_code == 404 and not list(tmp_path.iterdir())
+
+
+def test_save_example_requires_api_key_when_enabled(tmp_path):
+    app = create_app(lambda: FakeEngine(), corrections_dir=tmp_path, preload=False,
+                     api_key="secret", examples=True)
+    with TestClient(app) as c:
+        kwargs = {"url": "/api/receipts/example", "corrected": "{}", "consent": "true"}
+        assert upload(c, png_bytes(), **kwargs).status_code == 401
+        assert upload(c, png_bytes(), headers={"x-api-key": "secret"}, **kwargs).status_code == 200
 
 
 @pytest.mark.parametrize("corrected", ["not json", "[1,2]"])

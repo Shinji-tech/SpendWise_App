@@ -1,4 +1,4 @@
-import { OCR_API_URL, OCR_TIMEOUT_MS } from "./config";
+import { OCR_API_KEY, OCR_API_URL, OCR_TIMEOUT_MS } from "./config";
 import { ApiError } from "./http";
 import type { AccountId, LineItem, ReceiptDetails, ReviewField, ReviewFlag, TransactionCategory } from "@/lib/data";
 import type { TransactionFields } from "./validation";
@@ -15,8 +15,9 @@ export async function ocrHealth(): Promise<"ready" | "loading" | "error" | "offl
     const res = await fetch(`${OCR_API_URL}/api/health`, { signal: AbortSignal.timeout(3000), cache: "no-store" });
     if (!res.ok) return "error";
     const body = (await res.json()) as Json;
-    if (body.status === "ready") return "ready";
-    if (body.status === "loading" || body.status === "not_loaded") return "loading";
+    const state = body.state ?? body.status;
+    if (state === "ready") return "ready";
+    if (state === "loading" || state === "not_loaded") return "loading";
     return "error";
   } catch {
     return "offline";
@@ -32,6 +33,7 @@ export async function runOcr(bytes: Buffer, mime: string, filename: string): Pro
     res = await fetch(`${OCR_API_URL}/api/receipts/ocr`, {
       method: "POST",
       body: form,
+      headers: OCR_API_KEY ? { "x-api-key": OCR_API_KEY } : undefined,
       signal: AbortSignal.timeout(OCR_TIMEOUT_MS),
       cache: "no-store",
     });
@@ -44,6 +46,7 @@ export async function runOcr(bytes: Buffer, mime: string, filename: string): Pro
 
   if (!res.ok) {
     console.error("[ocr] service answered", res.status, await res.text().catch(() => ""));
+    if (res.status === 401) throw new ApiError(502, "The receipt reader rejected its API key. Check OCR_API_KEY.");
     if (res.status === 413) throw new ApiError(413, "That photo is too large for the receipt reader.");
     if (res.status === 415 || res.status === 400 || res.status === 422) throw new ApiError(400, "The receipt reader couldn't open that image.");
     if (res.status === 503) throw new ApiError(503, "The receipt reader is still starting up. Try again in a minute.");

@@ -100,9 +100,16 @@ def _default_detector(cfg: VietOCRConfig) -> Detector:
     try:
         model = TextDetection(**kwargs)
     except Exception as exc:
+        detail = str(exc).splitlines()[-1] if str(exc) else str(exc)
+        if "paging file is too small" in str(exc).casefold():
+            raise OCRUnavailableError(
+                f"PaddleOCR text-detection model '{cfg.det_model_name}' could not be loaded because Windows ran out "
+                "of committed memory while loading Paddle. Increase the Windows paging file or close "
+                f"memory-intensive applications, then restart the OCR service. {type(exc).__name__}: {detail}"
+            ) from exc
         raise OCRUnavailableError(
             f"PaddleOCR text-detection model '{cfg.det_model_name}' could not be loaded (download blocked?). "
-            f"{type(exc).__name__}: {str(exc).splitlines()[-1] if str(exc) else exc}") from exc
+            f"{type(exc).__name__}: {detail}") from exc
 
     def detect(image_bgr: np.ndarray):
         out = model.predict(image_bgr)

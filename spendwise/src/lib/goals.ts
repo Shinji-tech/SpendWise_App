@@ -4,12 +4,12 @@ export type GoalState = "active" | "reached" | "overdue";
 
 export type GoalProgress = Goal & {
   state: GoalState;
-  /** Whole percent. Only 100 once the goal is actually reached (never rounds up to 100). */
+  /*Whole percent. Only 100 once the goal is actually reached (never rounds up to 100). */
   pct: number;
   left: number;
-  /** Calendar months from this month to the deadline month, both included. 0 once the deadline has passed. */
+  /*Calendar months from this month to the deadline month, both included. 0 once the deadline has passed. */
   monthsLeft: number;
-  /** What to set aside each month, rounded up to the next 1,000đ. */
+  /* What to set aside each month, rounded up to the next 1,000đ. */
   suggested: number;
 };
 

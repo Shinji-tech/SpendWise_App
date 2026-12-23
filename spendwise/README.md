@@ -201,34 +201,34 @@ The schema is created automatically on first start. Later changes go into the `M
 - Rate limiting is in memory (fine for one server; use Redis or the database for several)
 - SQLite is a file on disk: great for a single server or your own PC, but not for serverless hosts such as Vercel. Use a VPS/Docker with a volume, or move to Postgres
 - "Continue with Google" is still a placeholder
-- Receipt scanning has only been tested against a stand-in OCR service (`npm run ocr:fake`), not against the real Python service
+- Real OCR is available through the Python service in `receipt_ocr/`, but its accuracy on real receipts has not been measured; `npm run ocr:fake` is only a test stand-in
 - Set up HTTPS and back up `data/` when you host it
 
 ## Receipt scanning (OCR)
 
-The OCR is the separate Python project `vietnamese_receipt_ocr` (PaddleOCR detection + VietOCR, FastAPI). SpendWise talks to it over HTTP:
+The OCR is the separate Python project in [`receipt_ocr/`](receipt_ocr/README.md) (PaddleOCR detection + VietOCR, FastAPI). SpendWise talks to it over HTTP:
 
 ```
 browser ─ photo ─▶ POST /api/receipts/scan (SpendWise, login required)
-                        └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service, no login of its own)
+                        └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service, optionally protected by a shared API key)
 SpendWise saves a DRAFT (status needs_review) with the photo, line items and review flags
 browser ─▶ /scan-receipt/:id  (Receipt review) ─ Confirm and save ─▶ posted to balances, budgets, analytics
                                                └ Discard ─▶ draft and photo deleted
 ```
 
-Run both side by side:
+Follow [`receipt_ocr/LOCAL_SETUP.md`](receipt_ocr/LOCAL_SETUP.md) to install the Python dependencies, load the OCR models, and test a real receipt image. The OCR models and weights are large and download separately from SpendWise.
 
 ```bash
-# terminal 1: the OCR service (inside the vietnamese_receipt_ocr folder, with its virtual environment)
+# terminal 1: the OCR service (from receipt_ocr, with its virtual environment activated)
 uvicorn api.app:app --port 8000
 # terminal 2: SpendWise
 npm run dev
 ```
 
-Set `OCR_API_URL` (default `http://localhost:8000`) and `OCR_TIMEOUT_MS` (default 120000) in `.env.local` if yours differs. No Python service handy? `npm run ocr:fake` starts a stand-in that always "reads" the same sample receipt, so you can try the screens.
+Set `OCR_API_URL` (default `http://localhost:8000`) and `OCR_TIMEOUT_MS` (default 120000) in `.env.local` if yours differs. If the Python service is reachable over the internet, set the same `OCR_API_KEY` in both services. No Python service handy? `npm run ocr:fake` starts a stand-in that always "reads" the same sample receipt, so you can try the screens.
 
 - The Scan receipt page shows whether the reader is ready, starting or offline, and gives friendly errors for unreadable photos
-- The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 10 MB checked by real file type, and forwards the photo under its own file name. Keep the OCR service on a private network or `localhost`
+- The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 10 MB checked by real file type, and forwards the photo under its own file name. Configure `OCR_API_KEY` before exposing the OCR service publicly
 - Everything the service returns is treated as untrusted: amounts must be positive whole numbers, dates real and not in the future, text is length-limited, and anything doubtful becomes "not found" instead of a guess. Raw OCR text and boxes are not sent to the browser
 - A scan **creates a draft**, so it survives a page refresh and shows in Transactions as "Needs review". Drafts are excluded from every balance, budget and chart until you press **Confirm and save**
 - Receipt review compares the *extracted total* with the *computed total* (sum of line items − discount; tax is treated as already included in prices). When they differ, the page shows an amber banner and **Confirm and save stays disabled** until you correct the total or press **Use computed total**. Line items can be edited ("Add or edit line items")
@@ -248,4 +248,5 @@ src/
   lib/            api + auth (browser clients), store, data, finance, transactions (filters), advisor, validators, format
   server/         database, sessions, password hashing, rate limiting, validation, receipts (server only)
 scripts/          seed.ts (demo data), api-smoke-test.mjs, fake-ocr-server.mjs
+receipt_ocr/      Python OCR service, local setup guide, model tests and receipt test helper
 ```
