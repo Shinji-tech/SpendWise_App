@@ -69,7 +69,7 @@ http
     const body = Buffer.concat(chunks);
 
     if (req.method === "GET" && req.url === "/api/health") {
-      return send(res, 200, { status: mode === "starting" ? "loading" : "ready" });
+      return send(res, 200, { state: mode === "starting" ? "loading" : "ready" });
     }
     if (req.method === "POST" && req.url === "/__mode") {
       mode = JSON.parse(body.toString()).mode;
