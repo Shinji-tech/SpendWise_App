@@ -76,7 +76,8 @@ export default function ReceiptReviewPage() {
   const [account, setAccount] = useState<AccountId | "">("");
   const [note, setNote] = useState("");
   const [touched, setTouched] = useState<Set<string>>(new Set());
-  const [editItems, setEditItems] = useState(false);
+  // Keep the receipt breakdown open so the user can review and correct it before tax/discount.
+  const [editItems, setEditItems] = useState(true);
 
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<string | null>(null);
@@ -364,7 +365,11 @@ export default function ReceiptReviewPage() {
                   {editItems ? "Done editing" : "Add or edit line items"}
                 </button>
               </div>
-              {rows.length === 0 && !editItems && <p className="mt-2 text-sm text-ink-500">No line items were read. You can add them, or save with just the total.</p>}
+              {rows.length === 0 && (
+                <p className="mt-2 text-sm text-ink-500">
+                  No line items were read from the receipt. Add them here to keep a detailed breakdown, or leave this blank to save with just the total.
+                </p>
+              )}
               {rows.length > 0 && (
                 <div className={`mt-2 overflow-x-auto rounded-xl border ${iFlag ? "border-amber-300 bg-amber-50/40" : "border-ink-200"}`}>
                   <table className="w-full min-w-[420px] text-left text-sm">
