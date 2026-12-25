@@ -1,5 +1,5 @@
 import { zipSync, strToU8 } from "fflate";
-import { getDb } from "./db";
+import { db } from "./db";
 import { readReceipt } from "./receipts";
 import { isRealDate } from "./validation";
 import { ApiError } from "./http";
@@ -41,41 +41,45 @@ type Tx = {
 };
 
 /** Everything the user has, as CSV files plus receipt images, in one ZIP. */
-export function buildExport(userId: string, range: Range, todayIso: string): { zip: Uint8Array; counts: Record<string, number> } {
-  const db = getDb();
-  const inRange = (col: string) => `${range.from ? ` AND ${col} >= @from` : ""}${range.to ? ` AND ${col} <= @to` : ""}`;
-  const params = { userId, ...(range.from ? { from: range.from } : {}), ...(range.to ? { to: range.to } : {}) };
+export async function buildExport(userId: string, range: Range, todayIso: string): Promise<{ zip: Uint8Array; counts: Record<string, number> }> {
+  // Optional date limits become extra "AND col >= ?" conditions; the values are appended after the user id.
+  const rangeSql = (col: string) => `${range.from ? ` AND ${col} >= ?` : ""}${range.to ? ` AND ${col} <= ?` : ""}`;
+  const rangeParams = [userId, ...(range.from ? [range.from] : []), ...(range.to ? [range.to] : [])];
 
-  const catName = new Map((db.prepare("SELECT id, name FROM categories WHERE user_id = ?").all(userId) as { id: string; name: string }[]).map((c) => [c.id, c.name]));
-  const accName = new Map((db.prepare("SELECT id, name FROM accounts WHERE user_id = ?").all(userId) as { id: string; name: string }[]).map((a) => [a.id, a.name]));
+  const catName = new Map((await db.all<{ id: string; name: string }>("SELECT id, name FROM categories WHERE user_id = ?", [userId])).map((c) => [c.id, c.name]));
+  const accName = new Map((await db.all<{ id: string; name: string }>("SELECT id, name FROM accounts WHERE user_id = ?", [userId])).map((a) => [a.id, a.name]));
 
-  const txs = db
-    .prepare(
-      `SELECT id, date, type, title, note, amount, category, account, status, receipt_file, receipt_name, merchant_address, receipt_time,
-              receipt_number, subtotal, tax, discount
-         FROM transactions WHERE user_id = @userId${inRange("date")} ORDER BY date, created_at, id`,
-    )
-    .all(params) as Tx[];
+  const txs = await db.all<Tx>(
+    `SELECT id, date, type, title, note, amount, category, account, status, receipt_file, receipt_name, merchant_address, receipt_time,
+            receipt_number, subtotal, tax, discount
+       FROM transactions WHERE user_id = ?${rangeSql("date")} ORDER BY date, created_at, id`,
+    rangeParams,
+  );
 
   const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   let receiptBytes = 0;
   let receiptsIncluded = 0;
   let receiptsSkipped = 0;
   const receiptPath = new Map<string, string>();
-  for (const t of txs) {
-    if (!t.receipt_file) continue;
-    const r = readReceipt(userId, t.receipt_file);
-    if (!r) continue; // metadata only, or the file is gone
-    if (receiptBytes + r.data.length > MAX_RECEIPT_BYTES_TOTAL) {
-      receiptsSkipped++;
-      continue;
-    }
-    const ext = t.receipt_file.split(".").pop();
-    const p = `receipts/${t.date}_${safe(t.title)}_${t.id.slice(0, 8)}.${ext}`;
-    files[p] = [new Uint8Array(r.data), { level: 0 }]; // photos and PDFs are already compressed
-    receiptBytes += r.data.length;
-    receiptsIncluded++;
-    receiptPath.set(t.id, p);
+  // Fetch receipt files a few at a time (they may live in remote storage).
+  const withFile = txs.filter((t) => t.receipt_file);
+  for (let i = 0; i < withFile.length; i += 5) {
+    const batch = withFile.slice(i, i + 5);
+    const got = await Promise.all(batch.map((t) => readReceipt(userId, t.receipt_file as string).catch(() => null)));
+    batch.forEach((t, k) => {
+      const r = got[k];
+      if (!r) return; // the file is gone
+      if (receiptBytes + r.data.length > MAX_RECEIPT_BYTES_TOTAL) {
+        receiptsSkipped++;
+        return;
+      }
+      const ext = (t.receipt_file as string).split(".").pop();
+      const p = `receipts/${t.date}_${safe(t.title)}_${t.id.slice(0, 8)}.${ext}`;
+      files[p] = [new Uint8Array(r.data), { level: 0 }]; // photos and PDFs are already compressed
+      receiptBytes += r.data.length;
+      receiptsIncluded++;
+      receiptPath.set(t.id, p);
+    });
   }
 
   files["transactions.csv"] = strToU8(
@@ -85,49 +89,51 @@ export function buildExport(userId: string, range: Range, todayIso: string): { z
     ),
   );
 
-  const items = db
-    .prepare(
-      `SELECT t.date, t.title, i.name, i.quantity, i.unit_price, i.item_total
-         FROM transaction_items i JOIN transactions t ON t.id = i.transaction_id
-        WHERE i.user_id = @userId${inRange("t.date")} ORDER BY t.date, t.created_at, i.position`,
-    )
-    .all(params) as { date: string; title: string; name: string; quantity: number; unit_price: number | null; item_total: number }[];
+  const items = await db.all<{ date: string; title: string; name: string; quantity: number; unit_price: number | null; item_total: number }>(
+    `SELECT t.date, t.title, i.name, i.quantity, i.unit_price, i.item_total
+       FROM transaction_items i JOIN transactions t ON t.id = i.transaction_id
+      WHERE i.user_id = ?${rangeSql("t.date")} ORDER BY t.date, t.created_at, i.position`,
+    rangeParams,
+  );
   files["receipt_items.csv"] = strToU8(toCsv(["Transaction date", "Merchant", "Item", "Quantity", "Unit price", "Item total"], items.map((i) => [i.date, i.title, i.name, i.quantity, i.unit_price, i.item_total])));
 
-  const transfers = db
-    .prepare(`SELECT date, from_account, to_account, amount, note FROM transfers WHERE user_id = @userId${inRange("date")} ORDER BY date, created_at, id`)
-    .all(params) as { date: string; from_account: string; to_account: string; amount: number; note: string }[];
+  const transfers = await db.all<{ date: string; from_account: string; to_account: string; amount: number; note: string }>(
+    `SELECT date, from_account, to_account, amount, note FROM transfers WHERE user_id = ?${rangeSql("date")} ORDER BY date, created_at, id`,
+    rangeParams,
+  );
   files["transfers.csv"] = strToU8(toCsv(["Date", "From account", "To account", "Amount (VND)", "Note"], transfers.map((t) => [t.date, accName.get(t.from_account) ?? t.from_account, accName.get(t.to_account) ?? t.to_account, t.amount, t.note])));
 
   // Account balances are "as of today": opening + all confirmed income - expenses + transfers in - out, whatever the range.
-  const accounts = db.prepare("SELECT id, name, kind, last4, opening_balance AS opening FROM accounts WHERE user_id = ? ORDER BY created_at, id").all(userId) as { id: string; name: string; kind: string; last4: string | null; opening: number }[];
-  const net = (sql: string, id: string) => (db.prepare(sql).get(userId, id) as { v: number }).v;
-  files["accounts.csv"] = strToU8(
-    toCsv(
-      ["Name", "Type", "Last 4 digits", "Starting balance (VND)", "Current balance (VND)"],
-      accounts.map((a) => {
-        const income = net("SELECT COALESCE(SUM(amount),0) AS v FROM transactions WHERE user_id = ? AND account = ? AND status = 'confirmed' AND type = 'income'", a.id);
-        const expense = net("SELECT COALESCE(SUM(amount),0) AS v FROM transactions WHERE user_id = ? AND account = ? AND status = 'confirmed' AND type = 'expense'", a.id);
-        const tin = net("SELECT COALESCE(SUM(amount),0) AS v FROM transfers WHERE user_id = ? AND to_account = ?", a.id);
-        const tout = net("SELECT COALESCE(SUM(amount),0) AS v FROM transfers WHERE user_id = ? AND from_account = ?", a.id);
-        return [a.name, a.kind, a.last4, a.opening, a.opening + income - expense + tin - tout];
-      }),
-    ),
+  const accounts = await db.all<{ id: string; name: string; kind: string; last4: string | null; opening: number }>(
+    "SELECT id, name, kind, last4, opening_balance AS opening FROM accounts WHERE user_id = ? ORDER BY created_at, id",
+    [userId],
   );
+  const net = async (sql: string, id: string) => (await db.get<{ v: number }>(sql, [userId, id]))!.v;
+  const accountRows: unknown[][] = [];
+  for (const a of accounts) {
+    const income = await net("SELECT COALESCE(SUM(amount),0) AS v FROM transactions WHERE user_id = ? AND account = ? AND status = 'confirmed' AND type = 'income'", a.id);
+    const expense = await net("SELECT COALESCE(SUM(amount),0) AS v FROM transactions WHERE user_id = ? AND account = ? AND status = 'confirmed' AND type = 'expense'", a.id);
+    const tin = await net("SELECT COALESCE(SUM(amount),0) AS v FROM transfers WHERE user_id = ? AND to_account = ?", a.id);
+    const tout = await net("SELECT COALESCE(SUM(amount),0) AS v FROM transfers WHERE user_id = ? AND from_account = ?", a.id);
+    accountRows.push([a.name, a.kind, a.last4, a.opening, a.opening + income - expense + tin - tout]);
+  }
+  files["accounts.csv"] = strToU8(toCsv(["Name", "Type", "Last 4 digits", "Starting balance (VND)", "Current balance (VND)"], accountRows));
 
-  const budgets = db.prepare("SELECT category, limit_amount FROM budgets WHERE user_id = ? ORDER BY created_at, id").all(userId) as { category: string; limit_amount: number }[];
+  const budgets = await db.all<{ category: string; limit_amount: number }>("SELECT category, limit_amount FROM budgets WHERE user_id = ? ORDER BY created_at, id", [userId]);
   files["budgets.csv"] = strToU8(toCsv(["Category", "Monthly limit (VND)"], budgets.map((b) => [catName.get(b.category) ?? b.category, b.limit_amount])));
 
-  const goals = db
-    .prepare(`SELECT g.id, g.name, g.target_amount, g.deadline, COALESCE((SELECT SUM(amount) FROM goal_contributions c WHERE c.goal_id = g.id),0) AS saved FROM goals g WHERE g.user_id = ? ORDER BY g.created_at, g.id`)
-    .all(userId) as { id: string; name: string; target_amount: number; deadline: string; saved: number }[];
+  const goals = await db.all<{ id: string; name: string; target_amount: number; deadline: string; saved: number }>(
+    `SELECT g.id, g.name, g.target_amount, g.deadline, COALESCE((SELECT SUM(amount) FROM goal_contributions c WHERE c.goal_id = g.id),0) AS saved FROM goals g WHERE g.user_id = ? ORDER BY g.created_at, g.id`,
+    [userId],
+  );
   files["goals.csv"] = strToU8(toCsv(["Name", "Target (VND)", "Deadline", "Saved so far (VND)"], goals.map((g) => [g.name, g.target_amount, g.deadline, g.saved])));
-  const savings = db
-    .prepare(`SELECT g.name AS goal, c.date, c.amount, c.note FROM goal_contributions c JOIN goals g ON g.id = c.goal_id WHERE c.user_id = @userId${inRange("c.date")} ORDER BY c.date, c.created_at, c.id`)
-    .all(params) as { goal: string; date: string; amount: number; note: string }[];
+  const savings = await db.all<{ goal: string; date: string; amount: number; note: string }>(
+    `SELECT g.name AS goal, c.date, c.amount, c.note FROM goal_contributions c JOIN goals g ON g.id = c.goal_id WHERE c.user_id = ?${rangeSql("c.date")} ORDER BY c.date, c.created_at, c.id`,
+    rangeParams,
+  );
   files["goal_savings.csv"] = strToU8(toCsv(["Goal", "Date", "Amount (VND)", "Note"], savings.map((s) => [s.goal, s.date, s.amount, s.note])));
 
-  const cats = db.prepare("SELECT name, type, icon FROM categories WHERE user_id = ? ORDER BY created_at, id").all(userId) as { name: string; type: string; icon: string }[];
+  const cats = await db.all<{ name: string; type: string; icon: string }>("SELECT name, type, icon FROM categories WHERE user_id = ? ORDER BY created_at, id", [userId]);
   files["categories.csv"] = strToU8(toCsv(["Name", "Type", "Icon"], cats.map((c) => [c.name, c.type, c.icon])));
 
   const readme = [

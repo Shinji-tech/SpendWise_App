@@ -10,8 +10,8 @@ const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   experimental: {
-    // native module: must be loaded by Node at runtime, not bundled
-    serverComponentsExternalPackages: ["better-sqlite3"],
+    // loaded by Node at runtime, not bundled (keeps the optional native bits of pg out of the build)
+    serverComponentsExternalPackages: ["pg", "nodemailer"],
   },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];

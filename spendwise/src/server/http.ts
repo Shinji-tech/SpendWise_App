@@ -30,6 +30,10 @@ export function handle<C = unknown>(fn: Handler<C>): Handler<C> {
       if (err instanceof ApiError) {
         return NextResponse.json({ error: err.message, fields: err.fields }, { status: err.status, headers: err.headers });
       }
+      // A unique index refused a duplicate (two requests racing to create the same thing).
+      if (typeof err === "object" && err && (err as { code?: string }).code === "23505") {
+        return NextResponse.json({ error: "That already exists." }, { status: 409 });
+      }
       console.error(`[api] ${req.method} ${new URL(req.url).pathname} failed:`, err);
       return NextResponse.json({ error: "Something went wrong on our side. Please try again." }, { status: 500 });
     }

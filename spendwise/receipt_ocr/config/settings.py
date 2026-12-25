@@ -7,6 +7,7 @@ conservative and have NOT been tuned on any dataset.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -153,11 +154,12 @@ class VietOCRConfig:
     pretrained Vietnamese line recogniser; nothing is trained here.
     """
 
-    det_model_name: str = "PP-OCRv6_medium_det"   # any PaddleOCR text-detection model name
+    # any PaddleOCR text-detection model name; override with the OCR_DET_MODEL environment variable (e.g. PP-OCRv6_medium_det)
+    det_model_name: str = field(default_factory=lambda: os.environ.get("OCR_DET_MODEL", "PP-OCRv6_small_det"))
     det_limit_side_len: Optional[int] = None
     det_limit_type: Optional[str] = None
     det_box_thresh: Optional[float] = None
-    vietocr_model: str = "vgg_transformer"        # or "vgg_seq2seq" (faster, less accurate)
+    vietocr_model: str = field(default_factory=lambda: os.environ.get("OCR_VIETOCR_MODEL", "vgg_transformer"))   # or "vgg_seq2seq" (faster, less accurate)
     device: Optional[str] = None                  # None = "cuda:0" if available else "cpu"
     enable_mkldnn: bool = False                   # see OCRConfig.enable_mkldnn (oneDNN crash on Colab CPU)
     min_box_side_px: int = 4                      # ignore detections thinner than this

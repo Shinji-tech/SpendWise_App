@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { db, transaction, type Db } from "./db";
 import { newId } from "./security";
 import { ApiError } from "./http";
 import { fail, isRealDate } from "./validation";
@@ -66,63 +66,62 @@ export function parseNote(v: unknown): string {
 
 /* ---------- queries (every one filters by user_id) ---------- */
 
-export function listGoals(userId: string): Goal[] {
-  return (getDb().prepare(`${SELECT} WHERE g.user_id = ? GROUP BY g.id ORDER BY g.deadline, g.created_at, g.id`).all(userId) as Row[]).map(toGoal);
+export async function listGoals(userId: string): Promise<Goal[]> {
+  return (await db.all<Row>(`${SELECT} WHERE g.user_id = ? GROUP BY g.id ORDER BY g.deadline, g.created_at, g.id`, [userId])).map(toGoal);
 }
 
-export function getGoal(userId: string, id: string): Goal | null {
-  const r = getDb().prepare(`${SELECT} WHERE g.id = ? AND g.user_id = ? GROUP BY g.id`).get(id, userId) as Row | undefined;
+export async function getGoal(userId: string, id: string, q: Db = db): Promise<Goal | null> {
+  const r = await q.get<Row>(`${SELECT} WHERE g.id = ? AND g.user_id = ? GROUP BY g.id`, [id, userId]);
   return r ? toGoal(r) : null;
 }
 
-function need(userId: string, id: string): Goal {
-  const g = getGoal(userId, id);
+async function need(userId: string, id: string, q: Db = db): Promise<Goal> {
+  const g = await getGoal(userId, id, q);
   if (!g) throw new ApiError(404, "Goal not found.");
   return g;
 }
 
-export function listContributions(userId: string, goalId: string): GoalContribution[] {
-  need(userId, goalId);
-  return getDb()
-    .prepare("SELECT id, amount, date, note FROM goal_contributions WHERE goal_id = ? AND user_id = ? ORDER BY date DESC, created_at DESC, id")
-    .all(goalId, userId) as GoalContribution[];
+export async function listContributions(userId: string, goalId: string): Promise<GoalContribution[]> {
+  await need(userId, goalId);
+  return db.all<GoalContribution>("SELECT id, amount, date, note FROM goal_contributions WHERE goal_id = ? AND user_id = ? ORDER BY date DESC, created_at DESC, id", [goalId, userId]);
 }
 
-export function createGoal(userId: string, name: string, target: number, deadline: string): Goal {
+export async function createGoal(userId: string, name: string, target: number, deadline: string): Promise<Goal> {
   const id = newId();
   const now = Date.now();
-  getDb().prepare("INSERT INTO goals (id, user_id, name, target_amount, deadline, created_at, updated_at) VALUES (?,?,?,?,?,?,?)").run(id, userId, name, target, deadline, now, now);
+  await db.run("INSERT INTO goals (id, user_id, name, target_amount, deadline, created_at, updated_at) VALUES (?,?,?,?,?,?,?)", [id, userId, name, target, deadline, now, now]);
   return need(userId, id);
 }
 
-export function updateGoal(userId: string, id: string, fields: { name: string; target: number; deadline: string }): Goal {
-  const g = need(userId, id);
+export async function updateGoal(userId: string, id: string, fields: { name: string; target: number; deadline: string }): Promise<Goal> {
+  const g = await need(userId, id);
   if (fields.target < g.saved) fail({ target: `The target can't be lower than the ${formatVnd(g.saved)} already saved.` });
-  getDb().prepare("UPDATE goals SET name = ?, target_amount = ?, deadline = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(fields.name, fields.target, fields.deadline, Date.now(), id, userId);
+  await db.run("UPDATE goals SET name = ?, target_amount = ?, deadline = ?, updated_at = ? WHERE id = ? AND user_id = ?", [fields.name, fields.target, fields.deadline, Date.now(), id, userId]);
   return need(userId, id);
 }
 
-export function deleteGoal(userId: string, id: string): void {
-  const res = getDb().prepare("DELETE FROM goals WHERE id = ? AND user_id = ?").run(id, userId);
+export async function deleteGoal(userId: string, id: string): Promise<void> {
+  const res = await db.run("DELETE FROM goals WHERE id = ? AND user_id = ?", [id, userId]);
   if (!res.changes) throw new ApiError(404, "Goal not found.");
 }
 
 /** Add savings. Saving more than what's left would overshoot the goal, so it is refused with the amount that is left. */
-export function addContribution(userId: string, goalId: string, amount: number, date: string, note: string): Goal {
-  const db = getDb();
-  db.transaction(() => {
-    const g = need(userId, goalId);
+export async function addContribution(userId: string, goalId: string, amount: number, date: string, note: string): Promise<Goal> {
+  await transaction(async (t) => {
+    // Lock the goal's row so two simultaneous requests can't both pass the "amount left" check.
+    if (!(await t.get("SELECT id FROM goals WHERE id = ? AND user_id = ? FOR UPDATE", [goalId, userId]))) throw new ApiError(404, "Goal not found.");
+    const g = await need(userId, goalId, t);
     const left = g.target - g.saved;
     if (left <= 0) fail({ amount: "This goal is already fully saved." });
     if (amount > left) fail({ amount: `That's more than the ${formatVnd(left)} left to save.` });
-    db.prepare("INSERT INTO goal_contributions (id, goal_id, user_id, amount, date, note, created_at) VALUES (?,?,?,?,?,?,?)").run(newId(), goalId, userId, amount, date, note, Date.now());
-  })();
+    await t.run("INSERT INTO goal_contributions (id, goal_id, user_id, amount, date, note, created_at) VALUES (?,?,?,?,?,?,?)", [newId(), goalId, userId, amount, date, note, Date.now()]);
+  });
   return need(userId, goalId);
 }
 
-export function deleteContribution(userId: string, goalId: string, contributionId: string): Goal {
-  need(userId, goalId);
-  const res = getDb().prepare("DELETE FROM goal_contributions WHERE id = ? AND goal_id = ? AND user_id = ?").run(contributionId, goalId, userId);
+export async function deleteContribution(userId: string, goalId: string, contributionId: string): Promise<Goal> {
+  await need(userId, goalId);
+  const res = await db.run("DELETE FROM goal_contributions WHERE id = ? AND goal_id = ? AND user_id = ?", [contributionId, goalId, userId]);
   if (!res.changes) throw new ApiError(404, "Contribution not found.");
   return need(userId, goalId);
 }

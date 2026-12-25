@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, ApiClientError } from "./api";
 import type { Goal, GoalContribution } from "./data";
 
-/*The logged-in user's saving goals. Every change is saved on the server first, then reflected here. */
+/** The logged-in user's saving goals. Every change is saved on the server first, then reflected here. */
 type Store = {
   goals: Goal[];
   ready: boolean;

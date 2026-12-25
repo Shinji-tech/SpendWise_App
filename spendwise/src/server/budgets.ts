@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { db } from "./db";
 import { newId } from "./security";
 import { ApiError } from "./http";
 import { fail } from "./validation";
@@ -11,12 +11,12 @@ type Row = { id: string; category: CategoryId; limit_amount: number };
 const toBudget = (r: Row): Budget => ({ id: r.id, category: r.category, limit: r.limit_amount });
 
 /** Every query filters by user_id: one user can never see or change another's budgets. */
-export function listBudgets(userId: string): Budget[] {
-  return (getDb().prepare("SELECT id, category, limit_amount FROM budgets WHERE user_id = ? ORDER BY created_at, id").all(userId) as Row[]).map(toBudget);
+export async function listBudgets(userId: string): Promise<Budget[]> {
+  return (await db.all<Row>("SELECT id, category, limit_amount FROM budgets WHERE user_id = ? ORDER BY created_at, id", [userId])).map(toBudget);
 }
 
-export function getBudget(userId: string, id: string): Budget | null {
-  const r = getDb().prepare("SELECT id, category, limit_amount FROM budgets WHERE id = ? AND user_id = ?").get(id, userId) as Row | undefined;
+export async function getBudget(userId: string, id: string): Promise<Budget | null> {
+  const r = await db.get<Row>("SELECT id, category, limit_amount FROM budgets WHERE id = ? AND user_id = ?", [id, userId]);
   return r ? toBudget(r) : null;
 }
 
@@ -28,30 +28,29 @@ export function parseLimit(v: unknown): number {
 }
 
 /** The category must be one of this user's expense categories (income can't be budgeted). */
-export function parseCategory(userId: string, v: unknown): CategoryId {
-  const c = typeof v === "string" ? getCategory(userId, v) : null;
+export async function parseCategory(userId: string, v: unknown): Promise<CategoryId> {
+  const c = typeof v === "string" ? await getCategory(userId, v) : null;
   if (!c || c.type !== "expense") fail({ category: "Choose an expense category." });
   return v as CategoryId;
 }
 
-export function createBudget(userId: string, category: CategoryId, limit: number): Budget {
-  const db = getDb();
-  if (db.prepare("SELECT 1 FROM budgets WHERE user_id = ? AND category = ?").get(userId, category)) {
-    fail({ category: `You already have a budget for ${getCategory(userId, category)?.name ?? "that category"}. Edit it instead.` });
+export async function createBudget(userId: string, category: CategoryId, limit: number): Promise<Budget> {
+  if (await db.get("SELECT 1 AS x FROM budgets WHERE user_id = ? AND category = ?", [userId, category])) {
+    fail({ category: `You already have a budget for ${(await getCategory(userId, category))?.name ?? "that category"}. Edit it instead.` });
   }
   const id = newId();
   const now = Date.now();
-  db.prepare("INSERT INTO budgets (id, user_id, category, limit_amount, created_at, updated_at) VALUES (?,?,?,?,?,?)").run(id, userId, category, limit, now, now);
+  await db.run("INSERT INTO budgets (id, user_id, category, limit_amount, created_at, updated_at) VALUES (?,?,?,?,?,?)", [id, userId, category, limit, now, now]);
   return { id, category, limit };
 }
 
-export function updateBudgetLimit(userId: string, id: string, limit: number): Budget {
-  const res = getDb().prepare("UPDATE budgets SET limit_amount = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(limit, Date.now(), id, userId);
+export async function updateBudgetLimit(userId: string, id: string, limit: number): Promise<Budget> {
+  const res = await db.run("UPDATE budgets SET limit_amount = ?, updated_at = ? WHERE id = ? AND user_id = ?", [limit, Date.now(), id, userId]);
   if (!res.changes) throw new ApiError(404, "Budget not found.");
-  return getBudget(userId, id)!;
+  return (await getBudget(userId, id))!;
 }
 
-export function deleteBudget(userId: string, id: string): void {
-  const res = getDb().prepare("DELETE FROM budgets WHERE id = ? AND user_id = ?").run(id, userId);
+export async function deleteBudget(userId: string, id: string): Promise<void> {
+  const res = await db.run("DELETE FROM budgets WHERE id = ? AND user_id = ?", [id, userId]);
   if (!res.changes) throw new ApiError(404, "Budget not found.");
 }

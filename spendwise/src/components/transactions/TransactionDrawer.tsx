@@ -1,5 +1,6 @@
 "use client";
 
+import { isImageFile, isPdfFile, MAX_RECEIPT_BYTES, MAX_RECEIPT_MB, shrinkReceiptImage, tooBigMessage } from "@/lib/receiptFile";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   isDraft,
@@ -25,7 +26,6 @@ export type DrawerMode = { kind: "add"; prefill?: Prefill } | { kind: "edit"; id
 type Props = { mode: DrawerMode; onClose: () => void; onToast: (title: string, description?: string, tone?: "success" | "error") => void };
 type Errors = Partial<Record<"amount" | "title" | "category" | "account" | "date", string>>;
 
-const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 
 const inputCls =
   "h-11 w-full rounded-xl border bg-white px-3.5 text-sm text-ink-900 outline-none transition placeholder:text-ink-400 hover:border-ink-400 focus:border-accent-500 focus:ring-4 focus:ring-accent-100 disabled:bg-ink-100 disabled:text-ink-500";
@@ -133,14 +133,14 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
     clearError("category");
   }
 
-  function onFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
-    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
-    const isImage = /^image\/(jpeg|png|webp)$/.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name);
-    if (!isPdf && !isImage) return setReceiptError("Use a JPG, PNG, WEBP or PDF file.");
-    if (file.size > MAX_RECEIPT_BYTES) return setReceiptError("That file is larger than 10 MB.");
+    if (!picked) return;
+    const isPdf = isPdfFile(picked);
+    if (!isPdf && !isImageFile(picked)) return setReceiptError("Use a JPG, PNG, WEBP or PDF file.");
+    const file = isPdf ? picked : await shrinkReceiptImage(picked); // big photos are shrunk to fit the upload limit
+    if (file.size > MAX_RECEIPT_BYTES) return setReceiptError(tooBigMessage(file));
     setReceiptError(null);
     setNewFile(file);
     setReceipt({ name: file.name, size: file.size, kind: isPdf ? "pdf" : "image" }); // no url until the server has it
@@ -454,7 +454,7 @@ export default function TransactionDrawer({ mode, onClose, onToast }: Props) {
                   <PaperclipIcon className="h-5 w-5" />
                 </span>
                 <p className="mt-1.5 text-sm font-semibold text-ink-900">Attach receipt</p>
-                <p className="mt-0.5 text-xs text-ink-500">JPG, PNG, WEBP or PDF · up to 10 MB</p>
+                <p className="mt-0.5 text-xs text-ink-500">JPG, PNG, WEBP or PDF · up to {MAX_RECEIPT_MB} MB</p>
                 <button
                   type="button"
                   onClick={() => fileRef.current?.click()}

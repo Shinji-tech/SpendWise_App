@@ -14,14 +14,14 @@ const EDITABLE = ["type", "title", "note", "amount", "date", "category", "accoun
 /** One transaction with its receipt details (items, tax, discount...). */
 export const GET = handle<Ctx>(async (_req, { params }) => {
   const user = await requireUser();
-  const transaction = getTransactionWithDetails(user.id, params.id);
+  const transaction = await getTransactionWithDetails(user.id, params.id);
   if (!transaction) throw new ApiError(404, "Transaction not found.");
   return NextResponse.json({ transaction });
 });
 
 export const PATCH = handle<Ctx>(async (req, { params }) => {
   const user = await requireUser();
-  const current = getTransaction(user.id, params.id);
+  const current = await getTransaction(user.id, params.id);
   if (!current) throw new ApiError(404, "Transaction not found.");
 
   const body = await readJson(req);
@@ -43,15 +43,15 @@ export const PATCH = handle<Ctx>(async (req, { params }) => {
   }
 
   const details = "details" in body ? parseDetails(body.details) : undefined; // replaces tax, discount and line items
-  const updated = updateTransaction(user.id, params.id, validateTransaction(merged), details);
+  const updated = await updateTransaction(user.id, params.id, validateTransaction(merged), details);
   if (!updated) throw new ApiError(404, "Transaction not found.");
-  return NextResponse.json({ transaction: getTransactionWithDetails(user.id, params.id) ?? updated });
+  return NextResponse.json({ transaction: await getTransactionWithDetails(user.id, params.id) ?? updated });
 });
 
 export const DELETE = handle<Ctx>(async (_req, { params }) => {
   const user = await requireUser();
-  const { deleted, receiptFile } = deleteTransaction(user.id, params.id);
+  const { deleted, receiptFile } = await deleteTransaction(user.id, params.id);
   if (!deleted) throw new ApiError(404, "Transaction not found.");
-  deleteReceiptFile(user.id, receiptFile);
+  await deleteReceiptFile(user.id, receiptFile);
   return NextResponse.json({ ok: true });
 });

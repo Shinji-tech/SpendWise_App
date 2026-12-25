@@ -1,249 +1,180 @@
-import fs from "node:fs";
-import path from "node:path";
-import Database from "better-sqlite3";
-import { DB_PATH } from "./config";
+import { Pool, types, type PoolClient } from "pg";
+import { DATABASE_URL, DB_POOL_MAX } from "./config";
+import { MIGRATIONS } from "./schema";
+
+// node-postgres returns BIGINT and NUMERIC as strings. Every number we store (đồng, milliseconds, counts) is far below 2^53.
+types.setTypeParser(20, (v) => Number(v));
+types.setTypeParser(1700, (v) => Number(v));
+// DATE columns come back as the plain text "YYYY-MM-DD" (the default would be a JavaScript Date, which shifts with time zones).
+types.setTypeParser(1082, (v) => v);
+
+export type Row = Record<string, unknown>;
+
+/** The small query API every server module uses. Both the pool and a transaction implement it. */
+export interface Db {
+  /** All rows. Use `?` for parameters. */
+  all<T = Row>(sql: string, params?: unknown[]): Promise<T[]>;
+  /** The first row, or undefined. */
+  get<T = Row>(sql: string, params?: unknown[]): Promise<T | undefined>;
+  /** Runs a write; `changes` is how many rows it touched. */
+  run(sql: string, params?: unknown[]): Promise<{ changes: number }>;
+}
+
+/* ---------- SQL text → what Postgres wants ---------- */
+
+const translated = new Map<string, string>();
 
 /**
- * Ordered, append-only migrations. The database remembers how many have run
- * (PRAGMA user_version), so adding a schema change = pushing a new string here.
+ * Lets the code write `?` for parameters and camelCase column aliases (`AS unitPrice`):
+ * `?` becomes `$1, $2, …` (outside quoted text) and a mixed-case alias is quoted so Postgres keeps its capitals.
  */
-const MIGRATIONS: string[] = [
-  /* 1 — initial schema */ `
-  CREATE TABLE users (
-    id            TEXT PRIMARY KEY,
-    name          TEXT NOT NULL,
-    email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    created_at    INTEGER NOT NULL
-  );
+export function toPgSql(sql: string): string {
+  const hit = translated.get(sql);
+  if (hit) return hit;
+  let out = "";
+  let n = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (quote) {
+      out += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+    } else if (ch === "?") {
+      out += `$${++n}`;
+    } else out += ch;
+  }
+  out = out.replace(/\bAS\s+([A-Za-z_][A-Za-z0-9_]*)\b/g, (m, id: string) => (/[a-z]/.test(id) && /[A-Z]/.test(id) ? `AS "${id}"` : m));
+  if (translated.size > 500) translated.clear();
+  translated.set(sql, out);
+  return out;
+}
 
-  -- One row per logged-in browser. Only a SHA-256 of the cookie token is stored,
-  -- so a leaked database can't be used to hijack sessions.
-  CREATE TABLE sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
-  );
-  CREATE INDEX idx_sessions_user ON sessions(user_id);
+/* ---------- connection ---------- */
 
-  CREATE TABLE password_resets (
-    token_hash TEXT PRIMARY KEY,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL,
-    used_at    INTEGER
-  );
+type Globals = { __swPool?: Pool; __swReady?: Promise<void> | null };
+const g = globalThis as unknown as Globals;
 
-  CREATE TABLE transactions (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type         TEXT NOT NULL CHECK (type IN ('income','expense')),
-    title        TEXT NOT NULL,
-    note         TEXT NOT NULL DEFAULT '',
-    amount       INTEGER NOT NULL CHECK (amount > 0),       -- whole dong, never a float
-    date         TEXT NOT NULL,                             -- YYYY-MM-DD (no timezone surprises)
-    category     TEXT NOT NULL CHECK (category IN ('housing','utilities','shopping','food','transport','other','income')),
-    account      TEXT NOT NULL CHECK (account IN ('cash','momo','vietcombank')),
-    status       TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed','needs_review','processing')),
-    receipt_name TEXT,
-    receipt_size INTEGER,
-    receipt_kind TEXT CHECK (receipt_kind IN ('image','pdf')),
-    receipt_file TEXT,                                      -- stored file name; NULL = metadata only
-    created_at   INTEGER NOT NULL,
-    updated_at   INTEGER NOT NULL
-  );
-  CREATE INDEX idx_transactions_user_date ON transactions(user_id, date DESC);
-  `,
+function makePool(): Pool {
+  if (!DATABASE_URL) {
+    throw new Error("DATABASE_URL is not set. Put your PostgreSQL (Supabase) connection string in .env.local, see README.");
+  }
+  const url = new URL(DATABASE_URL);
+  const local = ["localhost", "127.0.0.1", "::1", "db", "postgres"].includes(url.hostname);
+  const mode = url.searchParams.get("sslmode");
+  url.searchParams.delete("sslmode"); // we decide below; newer drivers treat "require" as "verify-full"
+  const wantSsl = process.env.DATABASE_SSL ? process.env.DATABASE_SSL !== "false" : !local && mode !== "disable";
+  const ca = process.env.DATABASE_SSL_CA?.replace(/\\n/g, "\n");
+  const pool = new Pool({
+    connectionString: url.toString(),
+    max: DB_POOL_MAX,
+    idleTimeoutMillis: 10_000, // serverless: don't hold connections open for long
+    connectionTimeoutMillis: 10_000,
+    // Encrypted always. Verified against the CA when DATABASE_SSL_CA is given (strict); otherwise encrypted only.
+    ssl: wantSsl ? (ca ? { ca } : { rejectUnauthorized: false }) : undefined,
+    application_name: "spendwise",
+  });
+  pool.on("error", (err) => console.error("[db] idle connection error:", err.message));
+  return pool;
+}
 
-  /* 2 — what was printed on a receipt: address, time, number, totals and line items */ `
-  ALTER TABLE transactions ADD COLUMN merchant_address TEXT;
-  ALTER TABLE transactions ADD COLUMN receipt_time     TEXT;     -- HH:MM
-  ALTER TABLE transactions ADD COLUMN receipt_number   TEXT;
-  ALTER TABLE transactions ADD COLUMN subtotal         INTEGER;  -- whole dong; NULL = not on the receipt
-  ALTER TABLE transactions ADD COLUMN tax              INTEGER;
-  ALTER TABLE transactions ADD COLUMN discount         INTEGER;
+function pool(): Pool {
+  return (g.__swPool ??= makePool());
+}
 
-  CREATE TABLE transaction_items (
-    id             TEXT PRIMARY KEY,
-    transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-    user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    position       INTEGER NOT NULL,
-    name           TEXT NOT NULL,
-    quantity       REAL NOT NULL CHECK (quantity > 0),
-    unit_price     INTEGER,
-    item_total     INTEGER NOT NULL CHECK (item_total >= 0)
-  );
-  CREATE INDEX idx_items_transaction ON transaction_items(transaction_id);
-  `,
-
-  /* 3 — what the receipt reader was unsure about (JSON list), kept on drafts until they are confirmed */ `
-  ALTER TABLE transactions ADD COLUMN review_flags TEXT;
-  `,
-
-  /* 4 — monthly budgets: one limit per category per user (category is plain text so custom categories can be budgeted later) */ `
-  CREATE TABLE budgets (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    category     TEXT NOT NULL,
-    limit_amount INTEGER NOT NULL CHECK (limit_amount > 0),   -- whole dong per month
-    created_at   INTEGER NOT NULL,
-    updated_at   INTEGER NOT NULL,
-    UNIQUE (user_id, category)
-  );
-  `,
-
-  /* 5 — saving goals and the savings added to them. Savings are earmarks, not transactions: they never change a balance. */ `
-  CREATE TABLE goals (
-    id            TEXT PRIMARY KEY,
-    user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name          TEXT NOT NULL,
-    target_amount INTEGER NOT NULL CHECK (target_amount > 0),
-    deadline      TEXT NOT NULL,                 -- YYYY-MM-DD
-    created_at    INTEGER NOT NULL,
-    updated_at    INTEGER NOT NULL
-  );
-  CREATE INDEX goals_user ON goals(user_id);
-  CREATE TABLE goal_contributions (
-    id         TEXT PRIMARY KEY,
-    goal_id    TEXT NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    amount     INTEGER NOT NULL CHECK (amount > 0),
-    date       TEXT NOT NULL,                    -- YYYY-MM-DD
-    note       TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
-  );
-  CREATE INDEX goal_contributions_goal ON goal_contributions(goal_id);
-  `,
-  /* 6 — accounts you can add to, and transfers between them. The transactions table is rebuilt (see migrate()) so that
-        `account` and `category` are plain text instead of fixed lists: custom accounts and categories can then be stored. */ `
-  CREATE TABLE accounts (
-    id              TEXT NOT NULL,                 -- 'cash' / 'momo' / 'vietcombank' for the built-in ones, a random id for new ones
-    user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name            TEXT NOT NULL COLLATE NOCASE,
-    kind            TEXT NOT NULL CHECK (kind IN ('cash','bank','ewallet')),
-    last4           TEXT,                          -- last four digits only, never a full account number
-    opening_balance INTEGER NOT NULL DEFAULT 0 CHECK (opening_balance >= 0),
-    created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL,
-    PRIMARY KEY (user_id, id),
-    UNIQUE (user_id, name)
-  );
-
-  -- Every existing user gets the three accounts the app always had, with a 0đ starting balance (what it assumed before).
-  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
-    SELECT 'cash', id, 'Cash', 'cash', NULL, 0, created_at, created_at FROM users;
-  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
-    SELECT 'vietcombank', id, 'Vietcombank', 'bank', NULL, 0, created_at + 1, created_at + 1 FROM users;
-  INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at)
-    SELECT 'momo', id, 'MoMo', 'ewallet', NULL, 0, created_at + 2, created_at + 2 FROM users;
-
-  -- Money moved between your own accounts. Not income, not an expense: it never appears in transactions, budgets or analytics.
-  CREATE TABLE transfers (
-    id           TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    from_account TEXT NOT NULL,
-    to_account   TEXT NOT NULL,
-    amount       INTEGER NOT NULL CHECK (amount > 0),
-    date         TEXT NOT NULL,                    -- YYYY-MM-DD
-    note         TEXT NOT NULL DEFAULT '',
-    created_at   INTEGER NOT NULL,
-    CHECK (from_account <> to_account)
-  );
-  CREATE INDEX transfers_user_date ON transfers(user_id, date DESC);
-
-  CREATE TABLE transactions_new (
-    id               TEXT PRIMARY KEY,
-    user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    type             TEXT NOT NULL CHECK (type IN ('income','expense')),
-    title            TEXT NOT NULL,
-    note             TEXT NOT NULL DEFAULT '',
-    amount           INTEGER NOT NULL CHECK (amount > 0),
-    date             TEXT NOT NULL,
-    category         TEXT NOT NULL,
-    account          TEXT NOT NULL,
-    status           TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed','needs_review','processing')),
-    receipt_name     TEXT,
-    receipt_size     INTEGER,
-    receipt_kind     TEXT CHECK (receipt_kind IN ('image','pdf')),
-    receipt_file     TEXT,
-    created_at       INTEGER NOT NULL,
-    updated_at       INTEGER NOT NULL,
-    merchant_address TEXT,
-    receipt_time     TEXT,
-    receipt_number   TEXT,
-    subtotal         INTEGER,
-    tax              INTEGER,
-    discount         INTEGER,
-    review_flags     TEXT
-  );
-  INSERT INTO transactions_new
-    (id, user_id, type, title, note, amount, date, category, account, status, receipt_name, receipt_size, receipt_kind,
-     receipt_file, created_at, updated_at, merchant_address, receipt_time, receipt_number, subtotal, tax, discount, review_flags)
-    SELECT id, user_id, type, title, note, amount, date, category, account, status, receipt_name, receipt_size, receipt_kind,
-     receipt_file, created_at, updated_at, merchant_address, receipt_time, receipt_number, subtotal, tax, discount, review_flags
-    FROM transactions;
-  DROP TABLE transactions;
-  ALTER TABLE transactions_new RENAME TO transactions;
-  CREATE INDEX idx_transactions_user_date ON transactions(user_id, date DESC);
-  `,
-  /* 7 — your own categories (add, rename, change icon, merge) and profile preferences.
-        Every existing user gets the built-in categories under the same ids the transactions already use. */ `
-  CREATE TABLE categories (
-    id         TEXT NOT NULL,                   -- 'food', 'transport', ... for the built-in ones, a random id for new ones
-    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    name       TEXT NOT NULL COLLATE NOCASE,
-    type       TEXT NOT NULL CHECK (type IN ('expense','income')),
-    icon       TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (user_id, id),
-    UNIQUE (user_id, name)
-  );
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'food',      id, 'Food & drinks', 'expense', 'coffee', created_at,     created_at     FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'transport', id, 'Transport',     'expense', 'car',    created_at + 1, created_at + 1 FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'shopping',  id, 'Shopping',      'expense', 'bag',    created_at + 2, created_at + 2 FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'utilities', id, 'Utilities',     'expense', 'bolt',   created_at + 3, created_at + 3 FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'housing',   id, 'Housing',       'expense', 'home',   created_at + 4, created_at + 4 FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'other',     id, 'Other',         'expense', 'dots',   created_at + 5, created_at + 5 FROM users;
-  INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) SELECT 'income',    id, 'Income',        'income',  'income', created_at + 6, created_at + 6 FROM users;
-
-  ALTER TABLE users ADD COLUMN currency TEXT NOT NULL DEFAULT 'VND';
-  ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'en';
-  `,
-];
-
-function migrate(db: Database.Database) {
-  const current = db.pragma("user_version", { simple: true }) as number;
-  if (current >= MIGRATIONS.length) return;
-  // Rebuilding a table (migration 6) must not cascade-delete the rows that point at it (receipt line items),
-  // so foreign keys are switched off while migrating and checked afterwards. The pragma can't change inside a transaction.
-  db.pragma("foreign_keys = OFF");
+/** Applies any migrations that haven't run yet. A lock makes simultaneous cold starts take turns. */
+export async function migrate(): Promise<number> {
+  const client = await pool().connect();
   try {
-    for (let v = current; v < MIGRATIONS.length; v++) {
-      db.transaction(() => {
-        db.exec(MIGRATIONS[v]);
-        const broken = db.pragma("foreign_key_check") as unknown[];
-        if (broken.length) throw new Error(`Migration ${v + 1} left ${broken.length} broken foreign key(s).`);
-        db.pragma(`user_version = ${v + 1}`);
-      })();
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(727274)");
+    await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)");
+    const cur = Number((await client.query("SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations")).rows[0].v);
+    for (let v = cur; v < MIGRATIONS.length; v++) {
+      await client.query(MIGRATIONS[v]);
+      await client.query("INSERT INTO schema_migrations (version, applied_at) VALUES ($1, $2)", [v + 1, Date.now()]);
     }
+    await client.query("COMMIT");
+    return MIGRATIONS.length - cur;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
   } finally {
-    db.pragma("foreign_keys = ON");
+    client.release();
   }
 }
 
-function open(): Database.Database {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const db = new Database(DB_PATH);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  migrate(db);
-  return db;
+function ready(): Promise<void> {
+  if (!g.__swReady) {
+    g.__swReady = migrate().then(
+      () => undefined,
+      (err) => {
+        g.__swReady = null; // try again on the next request
+        throw err;
+      },
+    );
+  }
+  return g.__swReady;
 }
 
-// One connection per server process; cached on globalThis so dev hot-reload doesn't open more.
-const g = globalThis as unknown as { __spendwiseDb?: Database.Database };
+/* ---------- query helpers ---------- */
 
-export function getDb(): Database.Database {
-  return (g.__spendwiseDb ??= open());
+type Runner = { query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[]; rowCount: number | null }> };
+
+function wrap(run: () => Promise<Runner>, release?: (r: Runner) => void): Db {
+  const exec = async (sql: string, params: unknown[] = []) => {
+    const r = await run();
+    try {
+      return await r.query(toPgSql(sql), params);
+    } finally {
+      release?.(r);
+    }
+  };
+  return {
+    async all<T>(sql: string, params?: unknown[]) {
+      return (await exec(sql, params)).rows as T[];
+    },
+    async get<T>(sql: string, params?: unknown[]) {
+      return (await exec(sql, params)).rows[0] as T | undefined;
+    },
+    async run(sql: string, params?: unknown[]) {
+      return { changes: (await exec(sql, params)).rowCount ?? 0 };
+    },
+  };
+}
+
+/** Plain queries on the shared pool. */
+export const db: Db = wrap(async () => {
+  await ready();
+  return pool();
+});
+
+/**
+ * Runs `fn` in one database transaction: everything inside either happens or none of it does.
+ * Use the `t` it receives (not `db`) for every query inside.
+ */
+export async function transaction<T>(fn: (t: Db) => Promise<T>): Promise<T> {
+  await ready();
+  const client: PoolClient = await pool().connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(wrap(async () => client));
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** For scripts and tests: close every connection. */
+export async function closeDb(): Promise<void> {
+  const p = g.__swPool;
+  g.__swPool = undefined;
+  g.__swReady = null;
+  await p?.end();
 }

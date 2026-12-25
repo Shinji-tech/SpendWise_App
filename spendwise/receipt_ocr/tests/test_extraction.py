@@ -245,3 +245,61 @@ def test_validation_date_checks():
     assert "date_too_old" in {i["code"] for i in validate_receipt(r, today=TODAY)["issues"]}
     r["receipt_date"] = "not-a-date"
     assert "date_invalid" in {i["code"] for i in validate_receipt(r, today=TODAY)["issues"]}
+
+
+# --------------------------------------------------------------------------- table receipt (regression)
+# "PHIEU TAM TINH" (a title containing "tam tinh") used to end the item section before it began,
+# and "Com bo sot tieu" was dropped because "sot" looked like the "So" (number) label.
+CARI_ROWS = [
+    ["Cari Trương"], ["Số 2b, Tạ Hiện, Hoàn Kiếm, Hà Nội"], ["0936816363"], ["PHIẾU TẠM TÍNH"], ["Số: 1817004519"],
+    ["Ngày: 16/08/2018 (10:26 CH - 11:44 CH)"], ["Bàn: 21"], ["Thu ngân: thungan1"],
+    [("#", 20), ("Tên hàng", 100), ("SL", 300), ("Đơn giá", 380), ("TT", 500)],
+    [("1", 20), ("Bia tươi", 100), ("5", 300), ("30.000", 380), ("150.000", 500)],
+    [("2", 20), ("Cơm bò sốt", 100), ("1", 300), ("65.000", 380), ("65.000", 500)],
+    [("tiêu", 100)],
+    [("3", 20), ("Nem rán thịt", 100), ("1", 300), ("65.000", 380), ("65.000", 500)],
+    [("4", 20), ("Khoai tây chiên", 100), ("1", 300), ("60.000", 380), ("60.000", 500)],
+    [("5", 20), ("coke", 100), ("1", 300), ("20.000", 380), ("20.000", 500)],
+    [("6", 20), ("weed", 100), ("1", 300), ("150.000", 380), ("150.000", 500)],
+    ["Tổng thanh toán", ("510.000đ", 500)], ["Còn phải thu", ("510.000đ", 500)],
+    ["Vui lòng kiểm tra nội dung trước khi thanh toán!"],
+]
+
+
+def _cari():
+    return extract_receipt(make_lines(CARI_ROWS), today=date(2026, 12, 23)).fields
+
+
+def test_table_receipt_reads_every_item_with_qty_and_prices():
+    f = _cari()
+    assert [(i["item_name"], i["quantity"], i["unit_price"], i["item_total"]) for i in f["items"]] == [
+        ("Bia tươi", 5, 30000, 150000),
+        ("Cơm bò sốt tiêu", 1, 65000, 65000),  # name wrapped onto a second line
+        ("Nem rán thịt", 1, 65000, 65000),
+        ("Khoai tây chiên", 1, 60000, 60000),
+        ("coke", 1, 20000, 20000),
+        ("weed", 1, 150000, 150000),
+    ]
+    assert sum(i["item_total"] for i in f["items"]) == f["total_amount"] == 510000
+    assert (f["merchant_name"], f["receipt_date"], f["receipt_number"]) == ("Cari Trương", "2018-08-16", "1817004519")
+
+
+def test_title_line_with_tam_tinh_is_not_a_subtotal():
+    f = _cari()
+    assert f["subtotal"] is None
+
+
+def test_table_borders_read_as_pipes_do_not_break_items():
+    rows = [[(c[0] if i == 0 else c[0], c[1]) if isinstance(c, tuple) else c for i, c in enumerate(r)] for r in CARI_ROWS]
+    rows = [r if not (isinstance(r[0], tuple) and r[0][0].isdigit()) else [("|", 0)] + r + [("|", 560)] for r in rows]
+    f = extract_receipt(make_lines(rows), today=date(2026, 12, 23)).fields
+    assert len(f["items"]) == 6 and f["items"][0]["item_name"] == "Bia tươi"
+
+
+def test_dish_names_starting_with_so_are_not_receipt_numbers():
+    f = extract_receipt(make_lines([["Quán Ăn Ngon"], ["Ngày: 01/12/2026"],
+                                    ["Tên món", ("SL", 300), ("Đơn giá", 380), ("TT", 500)],
+                                    ["Sò điệp nướng", ("1", 300), ("80.000", 380), ("80.000", 500)],
+                                    ["Sốt bơ", ("2", 300), ("10.000", 380), ("20.000", 500)],
+                                    ["Tổng cộng", ("100.000", 500)]]), today=date(2026, 12, 23)).fields
+    assert [i["item_name"] for i in f["items"]] == ["Sò điệp nướng", "Sốt bơ"]

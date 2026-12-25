@@ -18,8 +18,10 @@ Settings (environment variables)
                         run (same safeguard as `main.py evaluate`); 1 overrides it
     MAX_UPLOAD_MB       10
     CORS_ORIGINS        comma separated, default http://localhost:3000 (your Next.js dev server)
-    OCR_API_KEY         optional shared secret; required on OCR/example POSTs when set
-    ENABLE_EXAMPLES     0 (default); set to 1 to enable local correction-example storage
+    OCR_API_KEY         when set, POST /api/receipts/ocr needs the header "x-api-key: <this value>" (or
+                        "Authorization: Bearer <this value>"), and the test page at / is switched off.
+                        ALWAYS set it when the service is reachable from the internet.
+    ENABLE_EXAMPLES     0 (default). 1 turns on POST /api/receipts/example (writes files; local testing only)
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -36,7 +39,7 @@ from typing import Any, Callable, Dict, Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -92,14 +95,14 @@ class EngineHolder:
             log.exception("OCR engine failed to load")
             self.state, self.error = "error", f"{type(exc).__name__}: {exc}"
 
-    def run(self, image: np.ndarray, image_id: str) -> Dict[str, Any]:
+    def run(self, image: np.ndarray, image_id: str, preview: bool = False) -> Dict[str, Any]:
         if self.state in ("not_loaded", "error"):      # first use, or retry after a failed load
             self.state = "not_loaded"
             self.load()
         if self.state != "ready" or self.pipeline is None:
             raise EngineNotReady(self.state, self.error)
         with self._run_lock:
-            return self.pipeline.process_array(image, image_id)
+            return self.pipeline.process_array(image, image_id, preview=preview)
 
     def health(self) -> Dict[str, Any]:
         return {"state": self.state, "error": self.error, **self.info}
@@ -139,15 +142,12 @@ async def _read_image(file: UploadFile, max_bytes: int):
 
 # --------------------------------------------------------------------------- app
 def create_app(engine_factory: Optional[Callable[[], Any]] = None, corrections_dir: Optional[Path] = None,
-               preload: Optional[bool] = None, api_key: Optional[str] = None,
-               examples: Optional[bool] = None) -> FastAPI:
+               preload: Optional[bool] = None, api_key: Optional[str] = None, examples: Optional[bool] = None) -> FastAPI:
     holder = EngineHolder(engine_factory or default_factory,
                           allow_partial=os.environ.get("OCR_ALLOW_PARTIAL", "0") == "1")
     out_dir = Path(corrections_dir) if corrections_dir else CORRECTIONS_DIR
     max_bytes = int(float(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024)
     do_preload = preload if preload is not None else os.environ.get("OCR_PRELOAD", "1") != "0"
-    api_key = os.environ.get("OCR_API_KEY", "") if api_key is None else api_key
-    examples_on = os.environ.get("ENABLE_EXAMPLES", "0") == "1" if examples is None else examples
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -155,14 +155,11 @@ def create_app(engine_factory: Optional[Callable[[], Any]] = None, corrections_d
             threading.Thread(target=holder.load, name="ocr-preload", daemon=True).start()
         yield
 
-    app = FastAPI(title="Vietnamese receipt OCR", version="0.1", lifespan=lifespan,
-                  docs_url=None if api_key else "/docs", redoc_url=None,
-                  openapi_url=None if api_key else "/openapi.json")
-    app.state.holder = holder
-    origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
-    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"], allow_headers=["*"])
+    api_key = os.environ.get("OCR_API_KEY", "") if api_key is None else api_key
+    examples_on = (os.environ.get("ENABLE_EXAMPLES", "0") == "1") if examples is None else examples
 
     def check_key(request: Request) -> None:
+        """401 unless the caller knows the shared secret (only when OCR_API_KEY is set)."""
         if not api_key:
             return
         given = request.headers.get("x-api-key") or ""
@@ -172,24 +169,39 @@ def create_app(engine_factory: Optional[Callable[[], Any]] = None, corrections_d
         if not hmac.compare_digest(given.encode(), api_key.encode()):
             raise HTTPException(401, "Missing or wrong API key.")
 
+    app = FastAPI(title="Vietnamese receipt OCR", version="0.1", lifespan=lifespan,
+                  docs_url=None if api_key else "/docs", redoc_url=None, openapi_url=None if api_key else "/openapi.json")
+    app.state.holder = holder
+    origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"], allow_headers=["*"])
+
     @app.get("/", include_in_schema=False)
     def index():
-        if api_key:
-            return JSONResponse({"service": "Vietnamese receipt OCR", "health": "/api/health"})
+        # The page is static HTML with no data in it.  When a key is set it shows a key box, and reading a receipt
+        # still needs that key, so serving the page publicly leaks nothing.
         return FileResponse(STATIC / "index.html")
 
     @app.get("/api/health")
-    def health():
+    def health(wait: int = Query(0, ge=0, le=60)):
+        """Engine state.  ``?wait=N`` also starts loading the models and waits up to N seconds for them (a serverless
+        host only gives the container CPU while a request is open, so a waiting request is what lets it load)."""
+        if wait and holder.state != "ready":
+            if holder.state in ("not_loaded", "error"):
+                threading.Thread(target=holder.load, name="ocr-warmup", daemon=True).start()
+            deadline = time.monotonic() + wait
+            time.sleep(0.2)
+            while holder.state in ("not_loaded", "loading") and time.monotonic() < deadline:
+                time.sleep(0.25)
         return holder.health()
 
     @app.post("/api/receipts/ocr")
-    async def ocr(request: Request, file: UploadFile = File(...)):
+    async def ocr(request: Request, file: UploadFile = File(...), preview: int = 0):
         """Read one receipt photo. Values are suggestions: the user must confirm them."""
         check_key(request)
         _, _, arr = await _read_image(file, max_bytes)
         name = Path(file.filename or "upload").name[:120]
         try:
-            return await run_in_threadpool(holder.run, arr, name)
+            return await run_in_threadpool(holder.run, arr, name, bool(preview))
         except EngineNotReady as exc:
             return JSONResponse(status_code=503, content={
                 "detail": "The OCR engine is not ready." if exc.state == "loading" else
@@ -197,14 +209,14 @@ def create_app(engine_factory: Optional[Callable[[], Any]] = None, corrections_d
                 "state": exc.state})
 
     @app.post("/api/receipts/example")
-    async def save_example(request: Request, file: UploadFile = File(...), corrected: str = Form(...), consent: str = Form("false"),
-                           ocr_output: Optional[str] = Form(None)):
+    async def save_example(request: Request, file: UploadFile = File(...), corrected: str = Form(...),
+                           consent: str = Form("false"), ocr_output: Optional[str] = Form(None)):
         """Store a photo plus the values the user confirmed, to build a labelled training/test set.
 
         Local test implementation (files under data/corrections/). Only with explicit consent.
         """
         if not examples_on:
-            raise HTTPException(404, "Not found.")
+            raise HTTPException(404, "Not found.")      # disabled unless ENABLE_EXAMPLES=1
         check_key(request)
         if consent.strip().lower() != "true":
             raise HTTPException(400, "Saving requires the user's consent (consent=true).")

@@ -12,6 +12,6 @@ export const PATCH = handle(async (req) => {
   if (!(CURRENCIES as readonly string[]).includes(body.currency as string)) errors.currency = "That currency isn't available yet.";
   if (!(LANGUAGES as readonly string[]).includes(body.language as string)) errors.language = "That language isn't available yet.";
   if (Object.keys(errors).length) fail(errors);
-  savePreferences(user.id, body.currency as string, body.language as string);
-  return NextResponse.json({ profile: getProfile(user.id) });
+  await savePreferences(user.id, body.currency as string, body.language as string);
+  return NextResponse.json({ profile: await getProfile(user.id) });
 });

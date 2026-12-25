@@ -190,21 +190,6 @@ def test_text_detector_onednn_can_be_switched_on(monkeypatch):
     assert seen["enable_mkldnn"] is True
 
 
-def test_text_detector_explains_windows_pagefile_exhaustion(monkeypatch):
-    import types
-
-    class Broken:
-        def __init__(self, **kwargs):
-            raise ImportError("DLL load failed: The paging file is too small for this operation to complete.")
-
-    mod = types.ModuleType("paddleocr")
-    mod.TextDetection = Broken
-    monkeypatch.setitem(sys.modules, "paddleocr", mod)
-
-    with pytest.raises(OCRUnavailableError, match="Increase the Windows paging file"):
-        ve._default_detector(VietOCRConfig())
-
-
 def test_full_paddleocr_pipeline_is_built_without_onednn(monkeypatch):
     from config.settings import OCRConfig
     from src.ocr_engine import PaddleOCREngine

@@ -10,4 +10,3 @@ data/
 *.db-wal
 *.db-shm
 .env
-hf_space/

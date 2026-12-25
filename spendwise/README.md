@@ -1,20 +1,35 @@
 # SpendWise
 
 Personal expense manager. Next.js 14 (App Router) + Tailwind CSS 3 + TypeScript, with a real backend:
-**SQLite database**, **email + password login**, and a per-user transactions API with receipt upload.
+**PostgreSQL** (Supabase in production), **email + password login**, receipts in **Supabase Storage**, and a separate
+Python **receipt reader** (OCR). Ready to deploy on Vercel: see **[DEPLOY.md](DEPLOY.md)**.
 
-## Run it
+## Run it on your computer
 
 ```bash
 npm install
-npm run db:seed  # creates data/spendwise.db and a demo account with sample data
-npm run dev      # http://localhost:3000
+cp .env.example .env.local     # Windows: copy .env.example .env.local
+docker compose up -d db        # PostgreSQL on localhost:5432 (or point DATABASE_URL at any Postgres / a Supabase project)
+npm run db:seed                # creates the tables and a demo account with sample data
+npm run dev                    # http://localhost:3000
 ```
 
 Demo login: `demo@spendwise.app` / `Demo1234`. Accounts you register yourself start empty.
-`npm run db:reset` re-creates the demo account's data. The database and uploaded receipts live in `data/` (git-ignored). Copy `.env.example` to `.env.local` to move them.
+`npm run db:reset` re-creates the demo account's data; `npm run db:migrate` only creates / updates the tables (the app also does this by itself the first time it connects). Without Supabase configured, receipt files are kept in `data/receipts/` (git-ignored).
 
-Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 API checks: auth, validation, isolation between users, receipts, request safety).
+Checks: `npm run typecheck`, `npm run test:analytics`, `npm run test:advisor`, `npm run test:accounts`, and with the server, the stand-in reader and Postgres running `npm run test:api` (116 API checks: auth, validation, isolation between users, receipts, categories, export, account deletion, scanning). Browser tests are in `e2e/` (Playwright, see below). The receipt reader has its own tests (`cd receipt_ocr && python -m pytest`).
+
+### Going online
+
+`DEPLOY.md` walks through Supabase (database + storage), a Hugging Face Space (the receipt reader) and Vercel (the site). `.github/workflows/ci.yml` runs the type-check, build and tests on every push; Vercel redeploys from GitHub automatically.
+
+### Browser tests (optional)
+
+```bash
+npm i -D playwright && npx playwright install chromium
+npm run build && npm run db:seed && npm start &          # a fresh database, and `npm run ocr:fake` for the scan tests
+NODE_PATH=node_modules node e2e/e2e-settings.js /tmp     # each script prints ✓ lines; the folder is where screenshots go
+```
 
 ## Screens
 
@@ -66,7 +81,7 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 - The same slide-over handles **Add** and **Edit**, and the top-bar "Add transaction" button opens it from any page
 - Deleting asks "Delete this transaction?" first; saving shows "Transaction saved · Your balance and budgets are up to date."
 - Receipt drafts (Needs review / Processing) are excluded from every total. Confirming one from the drawer posts it
-- Receipt attach accepts JPG, PNG, WEBP or PDF up to 10 MB. The file is uploaded to the server and opened with **View receipt** (only its owner can open it)
+- Receipt attach accepts JPG, PNG, WEBP or PDF up to 4 MB (large photos are shrunk in the browser first; PDFs can't be, and are refused above 4 MB because Vercel limits request bodies to about 4.5 MB. `NEXT_PUBLIC_MAX_RECEIPT_MB` changes it). The file is uploaded to the server and opened with **View receipt** (only its owner can open it)
 - Add, edit, confirm and delete are saved to the database before the screen updates; server errors are shown in the drawer
 - Earlier localStorage data is not migrated
 
@@ -139,7 +154,7 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 
 ## Backend
 
-### Database (SQLite, `better-sqlite3`, plain SQL)
+### Database (PostgreSQL via `pg`, plain SQL; Supabase in production)
 
 | Table            | Purpose |
 | ---------------- | ------- |
@@ -152,7 +167,11 @@ Checks: `npx tsc --noEmit`, and with the server running `npm run test:api` (33 A
 | `transfers`      | money moved between two of the user's own accounts (never a transaction) |
 | `categories`     | the user's categories: name (unique per user), type (expense / income), icon (`user_id` + `id` is the key) |
 
-The schema is created automatically on first start. Later changes go into the `MIGRATIONS` list in `src/server/db.ts`.
+The schema is created automatically on first start. Later changes are added to the `MIGRATIONS` list in `src/server/schema.ts` (never edit an old one).
+
+`db/schema.sql` is the same schema as one plain SQL file (regenerate with `npx tsx scripts/export-schema.ts`). Use it only if you'd rather create the tables by hand in the Supabase SQL editor; the app does not need it.
+
+How the tables are linked: every table has a `user_id` that references `users` with `ON DELETE CASCADE` (deleting an account removes all its data); line items, goal contributions and sessions reference their parent the same way; and a transaction's, budget's or transfer's category / account references `categories` / `accounts` on `(user_id, id)`, so the database refuses unknown ones and refuses deleting a category or account that is still in use (the app merges or moves records first). Dates are `DATE` columns and `review_flags` is `JSONB`.
 
 ### API
 
@@ -191,44 +210,47 @@ The schema is created automatically on first start. Later changes go into the `M
 - Session: random 256-bit token in an `httpOnly`, `SameSite=Lax` cookie (`Secure` automatically on https). The database stores only its hash, so a leaked database can't hijack sessions. Logout and password reset delete sessions on the server
 - Every API call checks the session and filters by `user_id`. Pages are protected twice: middleware (cookie present?) and the `(app)` layout (cookie valid in the database?)
 - Writes require a same-origin request and a JSON body; all input is validated on the server (amount, date, category/type, status rules)
-- Rate limits: login (per email+IP and per email), register, forgot/reset password
-- Receipts: type is checked from the file's real bytes (not its name), 10 MB cap, stored outside `public/`, served only to the owner with `nosniff`
+- Rate limits: login (per email+IP and per email), register, forgot/reset password, export, scanning. The counters are stored in the database (`rate_limits`), so they hold across Vercel's many servers
+- Receipts: type is checked from the file's real bytes (not its name), size capped, kept in a **private** Supabase Storage bucket (or outside `public/` locally) and served only through the app to their owner with `nosniff`. The browser never receives a storage address or key
+- Every database table has Row Level Security on with no policies, so Supabase's public Data API can read nothing; only the app's own connection can. The Supabase secret key is only used on the server
+- Password-reset links are built from `APP_URL`, not from the request's `Host` header, and the email is sent after the answer so timing doesn't reveal which emails have accounts
+- The OCR service answers only requests that carry the shared `OCR_API_KEY`
 - Security headers set in `next.config.mjs`
 
 ### Known limitations (before you deploy)
 
-- **Password reset emails aren't sent.** The reset link is printed in the server console. Connect an email service in `src/app/api/auth/forgot-password/route.ts`
-- Rate limiting is in memory (fine for one server; use Redis or the database for several)
-- SQLite is a file on disk: great for a single server or your own PC, but not for serverless hosts such as Vercel. Use a VPS/Docker with a volume, or move to Postgres
+- **Password-reset emails need an SMTP account** (`SMTP_URL`, see DEPLOY.md). Without it the link is only written to the server log
 - "Continue with Google" is still a placeholder
-- Real OCR is available through the Python service in `receipt_ocr/`, but its accuracy on real receipts has not been measured; `npm run ocr:fake` is only a test stand-in
-- Set up HTTPS and back up `data/` when you host it
+- Receipt reading depends on the separate OCR service (`receipt_ocr/`). Its accuracy on real receipts hasn't been measured (see its README), so every scan is a draft you must review. On the free Hugging Face tier it sleeps when idle and reads a receipt in roughly 10 to 40 seconds
+- Free Supabase projects pause after a week of inactivity and are capped at 500 MB of data
+- Changing the email asks for the password, but there is no "change password" screen (not in the design)
+- Back up the database (Supabase has daily backups on paid plans; `pg_dump` works on the free one)
 
 ## Receipt scanning (OCR)
 
-The OCR is the separate Python project in [`receipt_ocr/`](receipt_ocr/README.md) (PaddleOCR detection + VietOCR, FastAPI). SpendWise talks to it over HTTP:
+The reader is the Python project in `receipt_ocr/` (PaddleOCR detection + VietOCR, FastAPI). SpendWise talks to it over HTTP:
 
 ```
 browser ─ photo ─▶ POST /api/receipts/scan (SpendWise, login required)
-                        └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service, optionally protected by a shared API key)
+                        └─▶ POST {OCR_API_URL}/api/receipts/ocr   (Python service; needs the shared x-api-key when OCR_API_KEY is set)
 SpendWise saves a DRAFT (status needs_review) with the photo, line items and review flags
 browser ─▶ /scan-receipt/:id  (Receipt review) ─ Confirm and save ─▶ posted to balances, budgets, analytics
                                                └ Discard ─▶ draft and photo deleted
 ```
 
-Follow [`receipt_ocr/LOCAL_SETUP.md`](receipt_ocr/LOCAL_SETUP.md) to install the Python dependencies, load the OCR models, and test a real receipt image. The OCR models and weights are large and download separately from SpendWise.
+Run both side by side:
 
 ```bash
-# terminal 1: the OCR service (from receipt_ocr, with its virtual environment activated)
+# terminal 1: the OCR service (inside the receipt_ocr folder, with its virtual environment), or: docker compose --profile ocr up -d ocr
 uvicorn api.app:app --port 8000
 # terminal 2: SpendWise
 npm run dev
 ```
 
-Set `OCR_API_URL` (default `http://localhost:8000`) and `OCR_TIMEOUT_MS` (default 120000) in `.env.local` if yours differs. If the Python service is reachable over the internet, set the same `OCR_API_KEY` in both services. No Python service handy? `npm run ocr:fake` starts a stand-in that always "reads" the same sample receipt, so you can try the screens.
+Set `OCR_API_URL` (default `http://localhost:8000`), `OCR_API_KEY` (same value as the service's, when it has one) and `OCR_TIMEOUT_MS` (default 55000) in `.env.local` if yours differs. On the internet the service is built and hosted from `receipt_ocr/Dockerfile` (DEPLOY.md). No Python service handy? `npm run ocr:fake` starts a stand-in that always "reads" the same sample receipt, so you can try the screens.
 
 - The Scan receipt page shows whether the reader is ready, starting or offline, and gives friendly errors for unreadable photos
-- The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 10 MB checked by real file type, and forwards the photo under its own file name. Configure `OCR_API_KEY` before exposing the OCR service publicly
+- The browser never talks to the OCR service directly: SpendWise checks the login, rate-limits (30 scans per hour per user), accepts JPG/PNG/WEBP up to 4 MB checked by real file type, and forwards the photo under its own file name with the shared API key. A public OCR service must have `OCR_API_KEY` set
 - Everything the service returns is treated as untrusted: amounts must be positive whole numbers, dates real and not in the future, text is length-limited, and anything doubtful becomes "not found" instead of a guess. Raw OCR text and boxes are not sent to the browser
 - A scan **creates a draft**, so it survives a page refresh and shows in Transactions as "Needs review". Drafts are excluded from every balance, budget and chart until you press **Confirm and save**
 - Receipt review compares the *extracted total* with the *computed total* (sum of line items − discount; tax is treated as already included in prices). When they differ, the page shows an amber banner and **Confirm and save stays disabled** until you correct the total or press **Use computed total**. Line items can be edited ("Add or edit line items")
@@ -246,7 +268,9 @@ src/
   app/            pages: login, register, forgot/reset-password, (app)/ for signed-in screens; api/ for the backend routes
   components/     shell (AppShell, Sidebar), dashboard/, transactions/, auth/ forms, icons
   lib/            api + auth (browser clients), store, data, finance, transactions (filters), advisor, validators, format
-  server/         database, sessions, password hashing, rate limiting, validation, receipts (server only)
-scripts/          seed.ts (demo data), api-smoke-test.mjs, fake-ocr-server.mjs
-receipt_ocr/      Python OCR service, local setup guide, model tests and receipt test helper
+  server/         database (Postgres + migrations in schema.ts), sessions, password hashing, rate limiting, validation, receipts / storage, mailer (server only)
+scripts/          seed.ts (demo data), migrate.ts, api-smoke-test.mjs, fake-ocr-server.mjs, fake-supabase-storage.mjs
+e2e/              Playwright browser tests
+receipt_ocr/      the Python receipt reader (FastAPI, Dockerfile, its own tests)
+DEPLOY.md         Vercel + Supabase + Hugging Face guide
 ```

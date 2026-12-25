@@ -6,11 +6,11 @@ export const dynamic = "force-dynamic";
 
 export const GET = handle(async () => {
   const user = await requireUser();
-  return NextResponse.json({ categories: listCategories(user.id) });
+  return NextResponse.json({ categories: await listCategories(user.id) });
 });
 
 export const POST = handle(async (req) => {
   const user = await requireUser();
-  const category = createCategory(user.id, parseNewCategory(await readJson(req)));
+  const category = await createCategory(user.id, parseNewCategory(await readJson(req)));
   return NextResponse.json({ category }, { status: 201 });
 });

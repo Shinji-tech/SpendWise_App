@@ -6,6 +6,6 @@ export const dynamic = "force-dynamic";
 
 export const DELETE = handle<{ params: { id: string } }>(async (_req, { params }) => {
   const user = await requireUser();
-  deleteTransfer(user.id, params.id);
+  await deleteTransfer(user.id, params.id);
   return NextResponse.json({ ok: true });
 });

@@ -224,23 +224,19 @@ API docs: <http://localhost:8000/docs>.
 | `GET /` | Test page: choose / drop / paste a photo, read it, correct the fields, optionally save the example |
 | `GET /api/health` | `not_loaded` / `loading` / `ready` / `error`, plus the Vietnamese-letter check of the loaded model |
 | `POST /api/receipts/ocr` | multipart field `file` -> the pipeline JSON. `415` unreadable image, `413` too large, `503` engine not ready or failed to load |
-| `POST /api/receipts/example` | `file`, `corrected` (JSON), `consent=true`, optional `ocr_output` -> saves under `data/corrections/<id>/` for building a labelled set. Disabled by default; enable only for local testing with `ENABLE_EXAMPLES=1` |
+| `POST /api/receipts/example` | `file`, `corrected` (JSON), `consent=true`, optional `ocr_output` -> saves under `data/corrections/<id>/` for building a labelled set. **Local test storage only**; replace with your PostgreSQL / object storage |
 
 Settings (environment variables): `OCR_ENGINE` (`paddle_vietocr` default | `paddle`), `OCR_PRELOAD` (`0` = load on
 first request), `OCR_ALLOW_PARTIAL` (`1` overrides the refusal when the model cannot write all Vietnamese
-letters), `MAX_UPLOAD_MB` (10), `CORS_ORIGINS` (default `http://localhost:3000`, your Next.js dev server),
-`OCR_API_KEY` (optional shared secret for POST requests), and `ENABLE_EXAMPLES` (off by default).
-For installation and a local end-to-end receipt test, see [`LOCAL_SETUP.md`](LOCAL_SETUP.md).
+letters), `MAX_UPLOAD_MB` (10), `CORS_ORIGINS` (default `http://localhost:3000`, your Next.js dev server).
 
 Notes for the real app:
 
 * The service holds one model in memory and serialises requests with a lock. Run one worker per process
   (`uvicorn` without `--workers`), and scale by running more containers.
-* The values are suggestions. SpendWise shows them in an editable form and requires user confirmation; scanned
-  drafts are saved by the app and do not affect balances until confirmed.
-* Receipt photos are personal data. When hosting the service remotely, set the same `OCR_API_KEY` in the
-  service and SpendWise. The service keeps its test page and example-writing endpoint disabled when configured
-  this way; decide separately how long uploaded receipts are retained by SpendWise.
+* The values are suggestions. SpendWise shows them in an editable form and requires user confirmation; its
+  current transaction store is browser `localStorage`, not PostgreSQL.
+* Receipt photos are personal data: add authentication to the endpoints and decide how long photos are kept.
 * The Next.js app proxies uploads through `/api/receipts/ocr` to avoid exposing the Python service URL to
   browser code. Set `OCR_API_URL` in the Next.js server environment if FastAPI is not at `http://127.0.0.1:8000`.
   A client-side caller can use:

@@ -5,7 +5,7 @@ import { api, ApiClientError } from "./api";
 import type { Transaction } from "./data";
 
 /**
- * Transactions live in the SQLite database and are loaded through the API for the
+ * Transactions live in the PostgreSQL database and are loaded through the API for the
  * logged-in user. The screens keep the same list in memory, so filtering, sorting and
  * totals stay instant; every change is saved to the server first.
  */

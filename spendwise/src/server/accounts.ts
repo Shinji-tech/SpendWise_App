@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { db, type Db } from "./db";
 import { newId } from "./security";
 import { ApiError } from "./http";
 import { fail, isRealDate } from "./validation";
@@ -13,29 +13,30 @@ const toAccount = (r: Row): Account => ({ id: r.id, name: r.name, kind: r.kind, 
 const COLS = "id, name, kind, last4, opening_balance";
 
 /** The three accounts every new user starts with (Cash, Vietcombank, MoMo), each at 0đ. */
-export function createDefaultAccounts(userId: string) {
-  const stmt = getDb().prepare("INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at) VALUES (?,?,?,?,NULL,0,?,?)");
+export async function createDefaultAccounts(userId: string, q: Db = db) {
   const now = Date.now();
-  DEFAULT_ACCOUNTS.forEach((a, i) => stmt.run(a.id, userId, a.name, a.kind, now + i, now + i));
+  for (const [i, a] of DEFAULT_ACCOUNTS.entries()) {
+    await q.run("INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at) VALUES (?,?,?,?,NULL,0,?,?)", [a.id, userId, a.name, a.kind, now + i, now + i]);
+  }
 }
 
 /** Every query filters by user_id: one user can never see or change another's accounts. */
-export function listAccounts(userId: string): Account[] {
-  return (getDb().prepare(`SELECT ${COLS} FROM accounts WHERE user_id = ? ORDER BY created_at, id`).all(userId) as Row[]).map(toAccount);
+export async function listAccounts(userId: string): Promise<Account[]> {
+  return (await db.all<Row>(`SELECT ${COLS} FROM accounts WHERE user_id = ? ORDER BY created_at, id`, [userId])).map(toAccount);
 }
 
-export function getAccount(userId: string, id: string): Account | null {
-  const r = getDb().prepare(`SELECT ${COLS} FROM accounts WHERE id = ? AND user_id = ?`).get(id, userId) as Row | undefined;
+export async function getAccount(userId: string, id: string): Promise<Account | null> {
+  const r = await db.get<Row>(`SELECT ${COLS} FROM accounts WHERE id = ? AND user_id = ?`, [id, userId]);
   return r ? toAccount(r) : null;
 }
 
-export function accountExists(userId: string, id: string): boolean {
-  return !!getDb().prepare("SELECT 1 FROM accounts WHERE id = ? AND user_id = ?").get(id, userId);
+export async function accountExists(userId: string, id: string): Promise<boolean> {
+  return !!(await db.get("SELECT 1 AS x FROM accounts WHERE id = ? AND user_id = ?", [id, userId]));
 }
 
 /** The account to use when nothing better is known (the first one the user created). */
-export function firstAccountId(userId: string): string | null {
-  const r = getDb().prepare("SELECT id FROM accounts WHERE user_id = ? ORDER BY created_at, id LIMIT 1").get(userId) as { id: string } | undefined;
+export async function firstAccountId(userId: string): Promise<string | null> {
+  const r = await db.get<{ id: string }>("SELECT id FROM accounts WHERE user_id = ? ORDER BY created_at, id LIMIT 1", [userId]);
   return r?.id ?? null;
 }
 
@@ -67,50 +68,48 @@ export function parseAccountInput(body: Record<string, unknown>): AccountInput {
   return { name, kind, last4, opening: opening as number };
 }
 
-function assertNameFree(userId: string, name: string, exceptId?: string) {
-  const taken = getDb().prepare("SELECT id FROM accounts WHERE user_id = ? AND name = ? COLLATE NOCASE").get(userId, name) as { id: string } | undefined;
+async function assertNameFree(userId: string, name: string, exceptId?: string) {
+  const taken = await db.get<{ id: string }>("SELECT id FROM accounts WHERE user_id = ? AND lower(name) = lower(?)", [userId, name]);
   if (taken && taken.id !== exceptId) fail({ name: `You already have an account called ${name}.` });
 }
 
 /* ---------- accounts ---------- */
 
-export function createAccount(userId: string, input: AccountInput): Account {
-  const db = getDb();
-  const count = (db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ?").get(userId) as { n: number }).n;
+export async function createAccount(userId: string, input: AccountInput): Promise<Account> {
+  const count = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ?", [userId]))!.n;
   if (count >= MAX_ACCOUNTS) fail({ name: `You can track up to ${MAX_ACCOUNTS} accounts.` });
-  assertNameFree(userId, input.name);
+  await assertNameFree(userId, input.name);
   const id = newId();
   const now = Date.now();
-  db.prepare("INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)").run(
+  await db.run("INSERT INTO accounts (id, user_id, name, kind, last4, opening_balance, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)", [
     id, userId, input.name, input.kind, input.last4, input.opening, now, now,
-  );
-  return getAccount(userId, id)!;
+  ]);
+  return (await getAccount(userId, id))!;
 }
 
-export function updateAccount(userId: string, id: string, input: AccountInput): Account {
-  if (!getAccount(userId, id)) throw new ApiError(404, "Account not found.");
-  assertNameFree(userId, input.name, id);
-  getDb().prepare("UPDATE accounts SET name = ?, kind = ?, last4 = ?, opening_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(
+export async function updateAccount(userId: string, id: string, input: AccountInput): Promise<Account> {
+  if (!(await getAccount(userId, id))) throw new ApiError(404, "Account not found.");
+  await assertNameFree(userId, input.name, id);
+  await db.run("UPDATE accounts SET name = ?, kind = ?, last4 = ?, opening_balance = ?, updated_at = ? WHERE id = ? AND user_id = ?", [
     input.name, input.kind, input.last4, input.opening, Date.now(), id, userId,
-  );
-  return getAccount(userId, id)!;
+  ]);
+  return (await getAccount(userId, id))!;
 }
 
 /** How many transactions (drafts included) and transfers use an account. */
-export function accountUsage(userId: string, id: string): { transactions: number; transfers: number } {
-  const db = getDb();
-  const t = (db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND account = ?").get(userId, id) as { n: number }).n;
-  const tr = (db.prepare("SELECT COUNT(*) AS n FROM transfers WHERE user_id = ? AND (from_account = ? OR to_account = ?)").get(userId, id, id) as { n: number }).n;
+export async function accountUsage(userId: string, id: string): Promise<{ transactions: number; transfers: number }> {
+  const t = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND account = ?", [userId, id]))!.n;
+  const tr = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM transfers WHERE user_id = ? AND (from_account = ? OR to_account = ?)", [userId, id, id]))!.n;
   return { transactions: t, transfers: tr };
 }
 
 /** An account can only be deleted when nothing uses it, so no balance or history is ever lost silently. */
-export function deleteAccount(userId: string, id: string): void {
-  const acc = getAccount(userId, id);
+export async function deleteAccount(userId: string, id: string): Promise<void> {
+  const acc = await getAccount(userId, id);
   if (!acc) throw new ApiError(404, "Account not found.");
-  const count = (getDb().prepare("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ?").get(userId) as { n: number }).n;
+  const count = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM accounts WHERE user_id = ?", [userId]))!.n;
   if (count <= 1) fail({ account: "You need at least one account." });
-  const use = accountUsage(userId, id);
+  const use = await accountUsage(userId, id);
   if (use.transactions || use.transfers) {
     const parts = [
       use.transactions ? `${use.transactions} ${use.transactions === 1 ? "transaction" : "transactions"}` : "",
@@ -118,7 +117,7 @@ export function deleteAccount(userId: string, id: string): void {
     ].filter(Boolean);
     fail({ account: `${acc.name} is used by ${parts.join(" and ")}. Move or delete them first, then delete the account.` });
   }
-  getDb().prepare("DELETE FROM accounts WHERE id = ? AND user_id = ?").run(id, userId);
+  await db.run("DELETE FROM accounts WHERE id = ? AND user_id = ?", [id, userId]);
 }
 
 /* ---------- transfers ---------- */
@@ -126,20 +125,18 @@ export function deleteAccount(userId: string, id: string): void {
 type TRow = { id: string; from_account: string; to_account: string; amount: number; date: string; note: string };
 const toTransfer = (r: TRow): Transfer => ({ id: r.id, from: r.from_account, to: r.to_account, amount: r.amount, date: r.date, note: r.note });
 
-export function listTransfers(userId: string): Transfer[] {
-  return (
-    getDb().prepare("SELECT id, from_account, to_account, amount, date, note FROM transfers WHERE user_id = ? ORDER BY date DESC, created_at DESC, id").all(userId) as TRow[]
-  ).map(toTransfer);
+export async function listTransfers(userId: string): Promise<Transfer[]> {
+  return (await db.all<TRow>("SELECT id, from_account, to_account, amount, date, note FROM transfers WHERE user_id = ? ORDER BY date DESC, created_at DESC, id", [userId])).map(toTransfer);
 }
 
 export type TransferInput = { from: string; to: string; amount: number; date: string; note: string };
 
-export function parseTransferInput(userId: string, body: Record<string, unknown>): TransferInput {
+export async function parseTransferInput(userId: string, body: Record<string, unknown>): Promise<TransferInput> {
   const errors: Record<string, string> = {};
   const from = typeof body.from === "string" ? body.from : "";
   const to = typeof body.to === "string" ? body.to : "";
-  if (!from || !accountExists(userId, from)) errors.from = "Choose the account the money comes from.";
-  if (!to || !accountExists(userId, to)) errors.to = "Choose the account the money goes to.";
+  if (!from || !(await accountExists(userId, from))) errors.from = "Choose the account the money comes from.";
+  if (!to || !(await accountExists(userId, to))) errors.to = "Choose the account the money goes to.";
   else if (from && from === to) errors.to = "Choose a different account: a transfer moves money between two accounts.";
 
   const amount = body.amount;
@@ -161,15 +158,15 @@ export function parseTransferInput(userId: string, body: Record<string, unknown>
   return { from, to, amount: amount as number, date, note };
 }
 
-export function createTransfer(userId: string, input: TransferInput): Transfer {
+export async function createTransfer(userId: string, input: TransferInput): Promise<Transfer> {
   const id = newId();
-  getDb().prepare("INSERT INTO transfers (id, user_id, from_account, to_account, amount, date, note, created_at) VALUES (?,?,?,?,?,?,?,?)").run(
+  await db.run("INSERT INTO transfers (id, user_id, from_account, to_account, amount, date, note, created_at) VALUES (?,?,?,?,?,?,?,?)", [
     id, userId, input.from, input.to, input.amount, input.date, input.note, Date.now(),
-  );
+  ]);
   return { id, ...input };
 }
 
-export function deleteTransfer(userId: string, id: string): void {
-  const res = getDb().prepare("DELETE FROM transfers WHERE id = ? AND user_id = ?").run(id, userId);
+export async function deleteTransfer(userId: string, id: string): Promise<void> {
+  const res = await db.run("DELETE FROM transfers WHERE id = ? AND user_id = ?", [id, userId]);
   if (!res.changes) throw new ApiError(404, "Transfer not found.");
 }

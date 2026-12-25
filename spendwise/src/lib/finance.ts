@@ -55,7 +55,7 @@ const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 
 const sum = (list: Transaction[]) => list.reduce((acc, t) => acc + t.amount, 0);
 
-/*`openingTotal` = what all accounts held before the first recorded transaction (the sum of their opening balances). */
+/** `openingTotal` = what all accounts held before the first recorded transaction (the sum of their opening balances). */
 export function summarize(all: Transaction[], now: Date, budgetList: Budget[] = [], openingTotal = 0): Summary {
   const confirmed = all.filter((t) => t.status === "confirmed");
   const today = toISODate(now);

@@ -1,0 +1,155 @@
+const { chromium } = require('playwright');
+const assert = require('assert');
+const BASE = 'http://localhost:3000', SP = process.argv[2];
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
+  const step = s => console.log('✓', s);
+  const main = async () => await page.locator('main').innerText();
+  const link = n => page.getByRole('link', { name: n, exact: true });
+  const names = async () => await page.locator('ul[aria-label="Your categories"] li p.font-semibold').allInnerTexts();
+  const post = (url, body) => page.evaluate(([u, b]) => fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.status), [url, body]);
+
+  await page.goto(BASE + '/login');
+  await page.getByLabel('Email').fill('demo@spendwise.app');
+  await page.getByLabel('Password', { exact: true }).fill('Demo1234');
+  await page.getByRole('button', { name: /log in/i }).click();
+  await page.waitForURL('**/dashboard');
+  await link('Settings').click();
+  await page.getByRole('link', { name: 'Manage categories' }).click();
+  await page.waitForURL('**/settings/categories');
+  await page.waitForSelector('text=Your categories');
+  let t = await main();
+  assert.ok(/Settings\s*\/ Categories · Organize your personal records\./.test(t), t.slice(0, 200));
+  assert.deepEqual(await names(), ['Food & drinks', 'Transport', 'Shopping', 'Utilities', 'Housing', 'Other', 'Income']);
+  assert.ok(/6 expense categories and 1 income category/.test(t));
+  assert.ok(/Merge categories/.test(t) && /Edit category/.test(t) && /Choose a category from the list/.test(t));
+  assert.equal(await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Settings' }).getAttribute('aria-current'), 'page');
+  await page.screenshot({ path: SP + '/cat-desktop.png', fullPage: true });
+  step('categories page copy and the 7 default categories');
+
+  // add: validation
+  const add = page.locator('form', { has: page.getByRole('heading', { name: 'Add category' }) });
+  await add.getByRole('button', { name: 'Add category' }).click();
+  await page.waitForSelector('form [aria-invalid="true"]');
+  await add.getByLabel('Category name').fill('food & DRINKS');
+  await add.getByLabel('Icon').selectOption('heart');
+  await add.getByRole('button', { name: 'Add category' }).click();
+  await page.waitForSelector('text=/already/i');
+  step('add validates a missing name and a duplicate (any capitals)');
+  await add.getByLabel('Category name').fill('Pets');
+  await add.getByRole('button', { name: 'Add category' }).click();
+  await page.waitForSelector('text=Category added');
+  assert.ok((await names()).includes('Pets'));
+  await add.getByLabel('Category name').fill('Freelance');
+  await add.getByLabel('Type').selectOption('income');
+  await add.getByLabel('Icon').selectOption('briefcase');
+  await add.getByRole('button', { name: 'Add category' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('ul[aria-label="Your categories"] li').length === 9);
+  assert.ok(/7 expense categories and 2 income categories/.test(await main()));
+  step('added Pets (expense) and Freelance (income)');
+
+  // edit
+  await page.getByRole('button', { name: 'Edit Pets' }).click();
+  const edit = page.locator('form', { has: page.getByRole('heading', { name: 'Edit category' }) });
+  assert.equal(await edit.getByLabel('Category name').inputValue(), 'Pets');
+  assert.ok(/The type can.t be changed/.test(await edit.innerText()));
+  await edit.getByLabel('Category name').fill('Pet care');
+  await edit.getByLabel('Icon').selectOption('gift');
+  await edit.getByRole('button', { name: 'Save category' }).click();
+  await page.waitForSelector('text=Category saved');
+  assert.ok((await names()).includes('Pet care') && !(await names()).includes('Pets'));
+  await page.getByRole('button', { name: 'Edit Pet care' }).click();
+  await edit.getByRole('button', { name: 'Cancel' }).click();
+  assert.ok(/Choose a category from the list/.test(await main()));
+  step('edit renames and changes the icon; cancel closes the form');
+
+  // used elsewhere
+  await link('Dashboard').click();
+  await page.waitForURL('**/dashboard');
+  await page.getByRole('button', { name: /Add transaction/ }).first().click();
+  const drawer = page.getByRole('dialog');
+  await drawer.waitFor();
+  const opts = await drawer.getByLabel('Category').locator('option').allInnerTexts();
+  assert.ok(opts.includes('Pet care') && !opts.includes('Freelance'), opts.join('|'));
+  await drawer.getByRole('button', { name: 'Close' }).first().click().catch(() => page.keyboard.press('Escape'));
+  await drawer.waitFor({ state: 'hidden' });
+  step('Add transaction offers the new expense category (not income ones)');
+  await link('Budgets').click();
+  await page.waitForURL('**/budgets');
+  await page.getByRole('button', { name: /Create budget/ }).first().click();
+  const bd = page.getByRole('dialog');
+  await bd.waitFor();
+  const bopts = await bd.getByLabel('Category').locator('option').allInnerTexts();
+  assert.ok(bopts.includes('Pet care') && !bopts.includes('Freelance'), bopts.join('|'));
+  await page.keyboard.press('Escape');
+  step('Budgets dialog offers the new expense category');
+
+  // a record in Pet care, then merge
+  const d = new Date().toISOString().slice(0, 10);
+  assert.equal(await post('/api/transactions', { type: 'expense', title: 'Pet snacks', note: '', amount: 25000, date: d, category: await page.evaluate(() => fetch('/api/categories').then(r => r.json()).then(j => j.categories.find(c => c.name === 'Pet care').id)), account: 'cash' }), 201);
+  await page.goto(BASE + '/settings/categories');
+  await page.waitForSelector('text=Merge categories');
+  const merge = page.locator('form', { has: page.getByRole('heading', { name: 'Merge categories' }) });
+  assert.equal(await merge.getByLabel('Merge into').isDisabled().catch(() => false), false);
+  await merge.getByLabel('Merge from').selectOption({ label: 'Freelance' });
+  const intoIncome = await merge.getByLabel('Merge into').locator('option').allInnerTexts();
+  assert.deepEqual(intoIncome.filter(x => !/Select|Choose/.test(x)), ['Income']);
+  step('merge "into" only lists categories of the same type');
+  await merge.getByLabel('Merge from').selectOption({ label: 'Pet care' });
+  await merge.getByLabel('Merge into').selectOption({ label: 'Food & drinks' });
+  await merge.getByRole('button', { name: 'Review merge' }).click();
+  const rev = page.getByRole('region', { name: 'Review before merging' });
+  await rev.waitFor();
+  let rt = await rev.innerText();
+  assert.ok(/This would move 1 confirmed expense \(25,000đ, 1 dated \w+\) into Food & drinks\./.test(rt), rt);
+  assert.ok(/Pet care would be removed\. No totals change until you confirm\./.test(rt));
+  await page.screenshot({ path: SP + '/cat-merge-review.png', fullPage: true });
+  await rev.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await rev.count(), 0);
+  assert.ok((await names()).includes('Pet care'));
+  step('merge review explains what moves; cancel changes nothing');
+  await merge.getByLabel('Merge from').selectOption({ label: 'Utilities' });
+  await merge.getByLabel('Merge into').selectOption({ label: 'Shopping' });
+  await merge.getByRole('button', { name: 'Review merge' }).click();
+  rt = await rev.innerText();
+  assert.ok(/Both categories have a budget\. Shopping keeps its/.test(rt), rt);
+  await rev.getByRole('button', { name: 'Cancel' }).click();
+  step('review warns when both categories have a budget');
+  await merge.getByLabel('Merge from').selectOption({ label: 'Pet care' });
+  await merge.getByLabel('Merge into').selectOption({ label: 'Food & drinks' });
+  await merge.getByRole('button', { name: 'Review merge' }).click();
+  await rev.getByRole('button', { name: 'Merge Pet care into Food & drinks' }).click();
+  await page.waitForSelector('text=Categories merged');
+  assert.ok(!(await names()).includes('Pet care'));
+  await link('Transactions').click();
+  await page.waitForURL('**/transactions');
+  await page.waitForSelector('text=Pet snacks');
+  const row = page.getByRole('row').filter({ hasText: 'Pet snacks' }).first();
+  assert.ok(/Food & drinks/.test(await row.innerText()), await row.innerText());
+  step('merge confirmed: category gone, the record now sits under Food & drinks');
+
+  // advisor knows the custom category list (rename → ask about it)
+  // mobile
+  const m = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  const mp = await m.newPage();
+  await mp.goto(BASE + '/login');
+  await mp.getByLabel('Email').fill('demo@spendwise.app');
+  await mp.getByLabel('Password', { exact: true }).fill('Demo1234');
+  await mp.getByRole('button', { name: /log in/i }).click();
+  await mp.waitForURL('**/dashboard');
+  await mp.goto(BASE + '/settings/categories');
+  await mp.waitForSelector('text=Merge categories');
+  const over = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(over <= 0, 'horizontal scroll on mobile: ' + over);
+  await mp.screenshot({ path: SP + '/cat-mobile.png', fullPage: true });
+  step('mobile 375px: no horizontal scroll');
+
+  assert.deepEqual(errors, []);
+  step('no console errors');
+  await browser.close();
+})().catch(e => { console.error('FAIL', e.message); process.exit(1); });

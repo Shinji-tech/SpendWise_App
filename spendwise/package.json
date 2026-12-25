@@ -15,19 +15,23 @@
     "test:accounts": "tsx scripts/accounts-test.ts",
     "test:api": "node scripts/api-smoke-test.mjs",
     "ocr:fake": "node scripts/fake-ocr-server.mjs",
-    "test:scan": "node scripts/run-scan-test.mjs"
+    "test:scan": "SMOKE_OCR_URL=http://localhost:8000 node scripts/api-smoke-test.mjs",
+    "db:migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.7",
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "^12.9.0",
     "fflate": "^0.8.4",
     "next": "14.2.35",
+    "nodemailer": "^10.6.10",
+    "pg": "^8.23.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^20.14.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "autoprefixer": "^10.4.20",

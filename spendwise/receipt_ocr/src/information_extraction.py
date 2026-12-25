@@ -59,12 +59,12 @@ RE_META = _w(r"dia chi", r"d/c", r"dc", r"dt", r"sdt", r"tel", r"hotline", r"pho
              r"barcode", r"ky hieu", r"mau so", r"lien \d")
 RE_ADDRESS = _w(r"\d+[a-z]?(?:/\d+)*\s+duong", r"phuong", r"huyen", r"thanh pho", r"tp\.?\s*[a-z]+", r"q\.?\s*\d{1,2}", r"quan\s+\d{1,2}",
                 r"p\.?\s*\d{1,2}", r"kdc", r"kcn", r"toa nha", r"tang \d+", r"so \d+[a-z]?\s*,", r"\d+[a-z]?/\d+")
-RE_TITLE = _w(r"hoa don", r"phieu (?:tinh tien|thanh toan|in tam|ban hang|thu|chi)", r"bill", r"receipt", r"invoice",
+RE_TITLE = _w(r"hoa don", r"phieu (?:tam tinh|tinh tien|thanh toan|in tam|ban hang|thu|chi)", r"bill", r"receipt", r"invoice",
               r"gtgt", r"ban le", r"chao mung", r"welcome", r"cam on", r"hen gap lai", r"thank", r"quy khach",
               r"hang da mua", r"duoc doi tra", r"giu lai hoa don")
 RE_RECEIPT_NO_LABEL = re.compile(
     r"(?<![a-z0-9])(?:so\s*(?:hd|hoa\s*don|phieu|bill|ct|gd|giao\s*dich)|hoa\s*don\s*so|ma\s*(?:hd|hoa\s*don|don|phieu|gd|giao\s*dich|tra\s*cuu)|"
-    r"(?:receipt|bill|invoice|order|trans(?:action)?)\s*(?:no|number|num|#|id)|so)\s*[:.#\-]*\s*"
+    r"(?:receipt|bill|invoice|order|trans(?:action)?)\s*(?:no|number|num|#|id)|so(?=\s*[:.#\-]|\s*\d))\s*[:.#\-]*\s*"
     r"(?:\(no\.?\)\s*)?[:.#\-]*\s*"
 )
 RE_EXPIRY = _w(r"hsd", r"han su dung", r"han dung", r"exp", r"expiry", r"nsx", r"ngay sx", r"san xuat")
@@ -254,7 +254,7 @@ def parse_item_row(text: str) -> Optional[ParsedTail]:
     """Split an item row into name + numeric tail and assign qty/unit/total.
 
     Returns None if the row has no money-like number at its tail."""
-    toks = _split_row_tokens(text)
+    toks = _split_row_tokens(re.sub(r"[|¦│\[\]]", " ", text))
     classified = [_classify_token(t) for t in toks]
     # walk back over the numeric tail
     j = len(toks)
@@ -324,6 +324,8 @@ def tag_rows(rows: List[Row], cfg: ExtractionConfig) -> None:
             r.tags.add("discount_total")
             r.tags.discard("total_weak")
             r.tags.add("discount")
+        if "title" in r.tags and not r.amounts:
+            r.tags -= {"subtotal", "total_strong", "total_weak", "tax"}
         # table header: >= 2 column-name groups and no amounts
         hits = sum(1 for g in _HEADER_GROUPS if g.search(f))
         if hits >= 2 and not r.amounts:
@@ -426,19 +428,28 @@ def _find_merchant(rows: List[Row], cfg: ExtractionConfig):
     return (best[1], best[2]) if best else (None, None)
 
 
-def _item_section_end(rows: List[Row]) -> int:
+def _item_section_start(rows: List[Row]) -> int:
+    """Index of the first row after the table header ("Ten hang | SL | Don gia | TT"), else 0."""
     for r in rows:
+        if "header" in r.tags:
+            return r.index + 1
+    return 0
+
+
+def _item_section_end(rows: List[Row], start: int = 0) -> int:
+    for r in rows[start:]:
         if r.tags & {"total_strong", "total_weak", "subtotal", "tax", "tender", "payment"} and "header" not in r.tags:
             return r.index
     return len(rows)
 
 
-def _find_items(rows: List[Row], cfg: ExtractionConfig, end: int, notes: List[str]) -> List[Dict[str, Any]]:
+def _find_items(rows: List[Row], cfg: ExtractionConfig, start: int, end: int, notes: List[str]) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     lead_ints: List[Optional[float]] = []
     pending: Optional[Row] = None
     skip_tags = {"datetime", "meta", "title", "receipt_no", "header", "discount", "payment"}
-    for r in rows[:end]:
+    last_item_row = -1
+    for r in rows[start:end]:
         if r.tags & skip_tags:
             pending = None
             continue
@@ -450,6 +461,11 @@ def _find_items(rows: List[Row], cfg: ExtractionConfig, end: int, notes: List[st
             continue
         name = parsed.name
         conf = r.score
+        if letters >= 2 and pending is not None and items and pending.index == last_item_row + 1:
+            # "Com bo sot" / "tieu": the name wrapped onto a second line under the previous item
+            items[-1]["item_name"] = collapse_ws(f"{items[-1]['item_name']} {pending.text}")[:100]
+            items[-1]["confidence"] = round(min(items[-1]["confidence"], pending.score), 4)
+            pending = None
         if letters < 2 and pending is not None:  # two-line item: name above, numbers below
             name = collapse_ws(pending.text)
             name, _ = _clean_name(name.split())
@@ -467,6 +483,7 @@ def _find_items(rows: List[Row], cfg: ExtractionConfig, end: int, notes: List[st
         if parsed.note:
             notes.append(f"item '{name}': {parsed.note}")
         items.append(item)
+        last_item_row = r.index
         lead_ints.append(lead)
     # leading integers: 1,2,3.. in order -> line numbers (dropped); otherwise quantities
     if items and any(l is not None for l in lead_ints):
@@ -587,8 +604,9 @@ def extract_receipt(lines: Sequence[OCRLine], cfg: Optional[ExtractionConfig] = 
     time_val, time_conf = _find_time(rows, date_row)
     rno, rno_conf = _find_receipt_number(rows)
     merchant, m_conf = _find_merchant(rows, cfg)
-    end = _item_section_end(rows)
-    items = _find_items(rows, cfg, end, notes)
+    start = _item_section_start(rows)
+    end = _item_section_end(rows, start)
+    items = _find_items(rows, cfg, start, end, notes)
     totals = _find_totals(rows, notes)
     pay, pay_conf = _find_payment_method(rows, notes)
 

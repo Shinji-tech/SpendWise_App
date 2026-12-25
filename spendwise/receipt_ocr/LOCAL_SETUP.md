@@ -1,12 +1,11 @@
-# Run the receipt reader locally
+# Running the receipt reader on your own computer (Step 1)
 
-The OCR service runs separately from SpendWise. It uses pretrained PaddleOCR and VietOCR models; the first
-model download can take several minutes and requires internet access. Real-receipt accuracy has not yet been
-measured, so check the extracted fields before confirming a transaction.
+Do this **before** putting anything online: if it doesn't read receipts well on your computer it won't online either.
+Everything below is for Windows PowerShell; on macOS/Linux use `python3` and `source .venv/bin/activate`.
 
-## 1. Install the OCR dependencies
+## 1. Install (once, about 15 minutes, ~3 GB of downloads)
 
-Use Python 3.11 (Python 3.10–3.13 are supported). In PowerShell, from the `receipt_ocr` folder:
+Use **Python 3.11** (3.10 to 3.13 work, 3.11 gives the fewest surprises). From the `receipt_ocr` folder:
 
 ```powershell
 python -m venv .venv
@@ -18,56 +17,54 @@ pip install --no-deps vietocr==0.3.13
 pip install einops gdown requests tqdm pyyaml
 ```
 
-These OCR libraries and model weights are large and are separate from SpendWise's Node dependencies.
-
-## 2. Verify and download the models
+## 2. Check the models (downloads them the first time, needs internet)
 
 ```powershell
-python main.py check-env --engine paddle_vietocr --load-model
+python main.py check-env --load-model
 ```
 
-Continue when model loading succeeds and the Vietnamese support check reports `supported`. If a model
-download fails, try a network that permits access to the model hosts. Do not switch to the plain `paddle`
-engine for Vietnamese receipts unless you have checked its Vietnamese character support.
+You want to see `"status": "supported"` for Vietnamese and `PaddleOCR pipeline loaded OK`.
+(With the default `paddle_vietocr` engine the Vietnamese letters are read by VietOCR, which downloads `vgg_transformer.pth` from vocr.vn on first use. If a download is blocked by your network, try another network or a phone hotspot.)
 
-## 3. Start the API
-
-From the same `receipt_ocr` folder, in the activated environment:
+## 3. Start the service
 
 ```powershell
 uvicorn api.app:app --port 8000
 ```
 
-The service loads its models in the background. Check `http://localhost:8000/api/health`; wait until
-`state` is `ready`.
+The first start loads the models in the background (1 to 3 minutes). Open http://localhost:8000 : a test page where you can drop a receipt photo and see exactly what the reader found. `http://localhost:8000/api/health` says `"state": "ready"` when it is loaded.
 
-## 4. Try an actual receipt image
-
-In another PowerShell window, from `receipt_ocr`:
+## 4. Try a real receipt from the command line
 
 ```powershell
-python scripts/try_service.py "C:\path\to\your-receipt.jpg"
+python scripts/try_service.py C:\path\to\receipt.jpg
 ```
 
-The helper waits for the model, submits the image to the running OCR API, and prints the extracted merchant,
-date, total, items, and review flags. Add `--json` to print the full response.
+It waits for the models, uploads the photo, and prints merchant, date, total, items and the "needs review" flags. Add `--json` to see everything.
 
 ## 5. Connect SpendWise
 
-In the SpendWise folder, copy `.env.example` to `.env.local` if you have not already. The local defaults are:
+In the SpendWise folder's `.env.local`:
 
-```dotenv
+```
 OCR_API_URL=http://localhost:8000
-OCR_TIMEOUT_MS=120000
 ```
 
-Start SpendWise in a separate terminal with `npm run dev`, sign in, and open **Scan receipt**. Upload a real
-image; the scan should create a draft for review. The fake server (`npm run ocr:fake`) is only for UI/API
-tests and always returns a fixed sample.
+Start SpendWise (`npm run dev`), open **Scan receipt**: the status line should say the reader is ready.
 
-## Remote OCR service
+## If something goes wrong
 
-If the OCR API is reachable over the internet, set a long random `OCR_API_KEY` in both the OCR service
-environment and SpendWise's server-side `.env.local`. Never expose the key with a `NEXT_PUBLIC_` prefix.
-The health endpoint remains public so SpendWise can show whether the models are ready; OCR requests require
-the shared key. The correction-example endpoint is disabled unless `ENABLE_EXAMPLES=1`.
+| Symptom | Fix |
+| --- | --- |
+| `state: error` mentioning "REFUSED ... Vietnamese letters" | You are on the plain `paddle` engine. Use the default (`OCR_ENGINE=paddle_vietocr`) after installing VietOCR as above. |
+| Download errors for models (huggingface, bcebos, vocr.vn) | Your network blocks them; use another network, then the models are cached on disk and work offline. |
+| `No module named paddle` / `torch` | The virtual environment isn't active (`.venv\Scripts\activate`) or step 1 stopped halfway. |
+| Very slow (over a minute per receipt) | Normal on weak CPUs for the first receipt; later ones are faster. A GPU or a faster machine helps; nothing else needs to change. |
+| Accents missing in names | Run `python main.py check-env --load-model` and read the Vietnamese report. |
+
+## Tests (no models needed)
+
+```powershell
+pip install pytest httpx
+python -m pytest -q
+```

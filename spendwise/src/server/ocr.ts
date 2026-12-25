@@ -12,15 +12,16 @@ const isObj = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.
 
 export async function ocrHealth(): Promise<"ready" | "loading" | "error" | "offline"> {
   try {
-    const res = await fetch(`${OCR_API_URL}/api/health`, { signal: AbortSignal.timeout(3000), cache: "no-store" });
+    const res = await fetch(`${OCR_API_URL}/api/health`, { signal: AbortSignal.timeout(8000), cache: "no-store" });
     if (!res.ok) return "error";
     const body = (await res.json()) as Json;
-    const state = body.state ?? body.status;
+    const state = body.state ?? body.status; // the real service says "state", the test stand-in says "status"
     if (state === "ready") return "ready";
     if (state === "loading" || state === "not_loaded") return "loading";
     return "error";
-  } catch {
-    return "offline";
+  } catch (err) {
+    // No answer within a few seconds = a sleeping hosted reader that is starting up; a refused connection = not running.
+    return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError") ? "loading" : "offline";
   }
 }
 
@@ -28,15 +29,31 @@ export async function runOcr(bytes: Buffer, mime: string, filename: string): Pro
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(bytes)], { type: mime }), filename);
 
-  let res: Response;
-  try {
-    res = await fetch(`${OCR_API_URL}/api/receipts/ocr`, {
+  const deadline = Date.now() + OCR_TIMEOUT_MS;
+  const post = () =>
+    fetch(`${OCR_API_URL}/api/receipts/ocr`, {
       method: "POST",
       body: form,
       headers: OCR_API_KEY ? { "x-api-key": OCR_API_KEY } : undefined,
-      signal: AbortSignal.timeout(OCR_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
       cache: "no-store",
     });
+
+  let res: Response;
+  try {
+    res = await post();
+    if (res.status === 503) {
+      // A hosted reader that has been idle is asleep and needs a minute to load its models. Wake it, wait, retry once.
+      const left = deadline - Date.now();
+      if (left > 5000) {
+        await res.arrayBuffer().catch(() => undefined);
+        await fetch(`${OCR_API_URL}/api/health?wait=${Math.min(55, Math.floor(left / 1000) - 3)}`, {
+          signal: AbortSignal.timeout(left - 1000),
+          cache: "no-store",
+        }).catch(() => undefined);
+        if (deadline - Date.now() > 2000) res = await post();
+      }
+    }
   } catch (err) {
     const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     if (timedOut) throw new ApiError(504, "Reading the receipt took too long. Try again, or enter it by hand.");
@@ -46,7 +63,8 @@ export async function runOcr(bytes: Buffer, mime: string, filename: string): Pro
 
   if (!res.ok) {
     console.error("[ocr] service answered", res.status, await res.text().catch(() => ""));
-    if (res.status === 401) throw new ApiError(502, "The receipt reader rejected its API key. Check OCR_API_KEY.");
+    if (res.status === 401 || res.status === 403) throw new ApiError(502, "The receipt reader refused our key. Check that OCR_API_KEY matches the OCR service's OCR_API_KEY, then restart the website.");
+    if (res.status === 404) throw new ApiError(502, "The receipt reader address looks wrong. Check OCR_API_URL (no trailing slash).");
     if (res.status === 413) throw new ApiError(413, "That photo is too large for the receipt reader.");
     if (res.status === 415 || res.status === 400 || res.status === 422) throw new ApiError(400, "The receipt reader couldn't open that image.");
     if (res.status === 503) throw new ApiError(503, "The receipt reader is still starting up. Try again in a minute.");

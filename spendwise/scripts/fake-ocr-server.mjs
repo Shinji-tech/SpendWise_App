@@ -68,7 +68,7 @@ http
     for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks);
 
-    if (req.method === "GET" && req.url === "/api/health") {
+    if (req.method === "GET" && (req.url ?? "").split("?")[0] === "/api/health") {
       return send(res, 200, { state: mode === "starting" ? "loading" : "ready" });
     }
     if (req.method === "POST" && req.url === "/__mode") {

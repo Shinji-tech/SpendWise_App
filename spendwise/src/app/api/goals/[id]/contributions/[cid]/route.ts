@@ -9,5 +9,5 @@ type Ctx = { params: { id: string; cid: string } };
 /** Remove a saving that was added by mistake. Returns the updated goal. */
 export const DELETE = handle<Ctx>(async (_req, { params }) => {
   const user = await requireUser();
-  return NextResponse.json({ goal: deleteContribution(user.id, params.id, params.cid) });
+  return NextResponse.json({ goal: await deleteContribution(user.id, params.id, params.cid) });
 });

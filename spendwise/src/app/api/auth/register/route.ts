@@ -13,7 +13,7 @@ const HOUR = 60 * 60 * 1000;
 export const POST = handle(async (req) => {
   const ip = clientIp(req);
   const key = `register:${ip}`;
-  const wait = blockedFor(key, 10);
+  const wait = await blockedFor(key, 10);
   if (wait) {
     throw new ApiError(429, "Too many sign-ups from this network. Try again later.", undefined, {
       "Retry-After": String(wait),
@@ -21,20 +21,20 @@ export const POST = handle(async (req) => {
   }
 
   const { name, email, password } = parseRegister(await readJson(req));
-  record(key, HOUR);
+  await record(key, HOUR);
 
-  if (findUserByEmail(email)) fail({ email: "An account with this email already exists." });
+  if (await findUserByEmail(email)) fail({ email: "An account with this email already exists." });
 
   let user;
   try {
-    user = createUser({ name, email, passwordHash: await hashPassword(password) });
+    user = await createUser({ name, email, passwordHash: await hashPassword(password) });
   } catch (err) {
     // two sign-ups racing on the same email hit the UNIQUE constraint
-    if (err instanceof Error && /UNIQUE/i.test(err.message)) fail({ email: "An account with this email already exists." });
+    if (err instanceof Error && /UNIQUE|duplicate key/i.test(err.message)) fail({ email: "An account with this email already exists." });
     throw err;
   }
 
-  const { token, expiresAt } = createSession(user.id);
+  const { token, expiresAt } = await createSession(user.id);
   setSessionCookie(token, expiresAt, isSecureRequest(req));
   return NextResponse.json({ user: { id: user.id, name: user.name, email: user.email } }, { status: 201 });
 });

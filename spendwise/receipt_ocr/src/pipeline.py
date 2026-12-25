@@ -59,16 +59,18 @@ class ReceiptPipeline:
             return empty_result(p.name, str(exc), time.perf_counter() - t0)
         return self._run(image, p.name, image_id or p.stem, t0, today)
 
-    def process_array(self, image: np.ndarray, image_id: str = "array", today: Optional[date] = None) -> Dict[str, Any]:
+    def process_array(self, image: np.ndarray, image_id: str = "array", today: Optional[date] = None,
+                      preview: bool = False) -> Dict[str, Any]:
         t0 = time.perf_counter()
         try:
             bgr = ensure_bgr(image)
         except ImageLoadError as exc:
             return empty_result(image_id, str(exc), time.perf_counter() - t0)
-        return self._run(bgr, image_id, image_id, t0, today)
+        return self._run(bgr, image_id, image_id, t0, today, preview)
 
     # -- internals ----------------------------------------------------------
-    def _run(self, image: np.ndarray, name: str, image_id: str, t0: float, today: Optional[date]) -> Dict[str, Any]:
+    def _run(self, image: np.ndarray, name: str, image_id: str, t0: float, today: Optional[date],
+             preview: bool = False) -> Dict[str, Any]:
         try:
             pre = preprocess(image, self.pre_cfg)  # `image` itself is never modified
             lines = self.engine.recognize(pre.image, image_id=image_id)
@@ -104,4 +106,13 @@ class ReceiptPipeline:
             "ocr": self.engine.describe(),
             "extraction_notes": ext.notes,
         }
+        if preview:   # the exact picture the boxes in raw_text belong to (after resize / deskew), small enough to send back
+            import base64
+            import cv2
+            h, w = pre.image.shape[:2]; s = min(1.0, 1100.0 / max(w, 1))
+            small = cv2.resize(pre.image, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA) if s < 1 else pre.image
+            ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                result["preview"] = {"frame_width": int(w), "frame_height": int(h),
+                                     "image": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")}
         return to_jsonable(result)

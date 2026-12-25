@@ -5,6 +5,6 @@ import { destroyCurrentSession } from "@/server/session";
 export const dynamic = "force-dynamic";
 
 export const POST = handle(async () => {
-  destroyCurrentSession(); // removes the row in the database, so a copied cookie stops working too
+  await destroyCurrentSession(); // removes the row in the database, so a copied cookie stops working too
   return NextResponse.json({ ok: true });
 });

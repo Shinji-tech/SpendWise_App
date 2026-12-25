@@ -54,12 +54,18 @@
   .spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px;margin-right:6px}
   @keyframes s{to{transform:rotate(360deg)}}
   #empty{color:var(--muted)}
+  #layoutWrap{display:none;margin-top:12px}
+  #layout{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block}
+  #legend{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:8px 0 0}
+  #legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+  tr.hl td{background:var(--field-warn)}
 </style>
 </head>
 <body>
 <header>
-  <h1>Receipt OCR test</h1>
-  <div><span class="muted small">Engine:</span> <span id="engine" class="pill warn">checking…</span></div>
+  <h1>SpendWise receipt reader</h1>
+  <div><span class="muted small">Engine:</span> <span id="engine" class="pill warn">checking…</span>
+    <input id="apikey" type="password" placeholder="API key (if the service has one)" autocomplete="off" style="margin-left:10px;width:230px"></div>
 </header>
 
 <main>
@@ -68,6 +74,12 @@
     <div id="drop" tabindex="0">Drop a photo here, click to choose one, or paste an image (Ctrl+V)</div>
     <input id="file" type="file" accept="image/*" hidden>
     <img id="preview" alt="Selected receipt">
+    <div id="layoutWrap">
+      <h2 style="margin:0 0 6px">Detected layout</h2>
+      <canvas id="layout"></canvas>
+      <div id="legend"></div>
+      <p class="muted small" id="layoutNote"></p>
+    </div>
     <div class="row">
       <button id="go" class="primary" disabled>Read receipt</button>
       <button id="clear" disabled>Clear</button>
@@ -109,6 +121,9 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+// The key is only kept for this browser tab (sessionStorage); it is never put in the page or a URL.
+try { $("apikey").value = sessionStorage.getItem("ocrKey") || ""; } catch (e) {}
+$("apikey").addEventListener("input", () => { try { sessionStorage.setItem("ocrKey", $("apikey").value); } catch (e) {} });
 const FIELDS = [
   ["merchant_name","Merchant","text"], ["receipt_date","Date (YYYY-MM-DD)","text"], ["receipt_time","Time (HH:MM)","text"],
   ["receipt_number","Receipt no.","text"], ["subtotal","Subtotal (VND)","money"], ["discount","Discount (VND)","money"],
@@ -163,7 +178,7 @@ $("file").addEventListener("change", (e) => setFile(e.target.files[0]));
 $("drop").addEventListener("drop", (e) => setFile(e.dataTransfer.files[0]));
 document.addEventListener("paste", (e) => { for (const it of e.clipboardData.items) if (it.type.startsWith("image/")) setFile(it.getAsFile()); });
 $("clear").addEventListener("click", () => {
-  file = null; lastResult = null; $("file").value = ""; $("preview").style.display = "none";
+  file = null; lastResult = null; $("file").value = ""; $("preview").style.display = "none"; $("layoutWrap").style.display = "none";
   $("fileinfo").textContent = ""; $("go").disabled = true; $("clear").disabled = true;
   $("result").hidden = true; $("empty").hidden = false; $("empty").textContent = "No result yet.";
 });
@@ -175,7 +190,7 @@ $("go").addEventListener("click", async () => {
   $("empty").innerHTML = '<span class="spin"></span>Reading the receipt… (CPU can take several seconds)';
   const fd = new FormData(); fd.append("file", file, file.name || "receipt.jpg");
   try{
-    const r = await fetch("/api/receipts/ocr", { method: "POST", body: fd });
+    const r = await fetch("/api/receipts/ocr?preview=1", { method: "POST", body: fd, headers: $("apikey").value ? { "x-api-key": $("apikey").value.trim() } : {} });
     const data = await r.json();
     if (!r.ok){ $("empty").textContent = "Error " + r.status + ": " + (data.detail || JSON.stringify(data)); return; }
     lastResult = data; render(data);
@@ -240,9 +255,54 @@ function render(res){
 
   $("nlines").textContent = (res.raw_text || []).length;
   const tb = $("lines"); tb.replaceChildren();
-  for (const l of (res.raw_text || [])) tb.append(el("tr", {}, el("td", {}, l.text), el("td", {}, typeof l.score === "number" ? l.score.toFixed(2) : "")));
+  (res.raw_text || []).forEach((l, i) => {
+    const tr = el("tr", {}, el("td", {}, l.text), el("td", {}, typeof l.score === "number" ? l.score.toFixed(2) : ""));
+    tr.addEventListener("mouseenter", () => { tr.classList.add("hl"); drawLayout(res, i); });
+    tr.addEventListener("mouseleave", () => { tr.classList.remove("hl"); drawLayout(res, -1); });
+    tb.append(tr);
+  });
+  drawLayout(res, -1);
   $("json").textContent = JSON.stringify(res, null, 2);
 }
+// ---- layout view: the boxes the detector found, coloured by what the line turned out to be
+const ROLE_COLOR = { merchant: "#257de0", date: "#f47230", item: "#00b894", total: "#ec4647", other: "#8a8a8a" };
+const normTxt = s => String(s ?? "").normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+const digitsOf = s => String(s ?? "").replace(/\D/g, "");
+function roleOf(line, res){
+  const t = normTxt(line.text), d = digitsOf(line.text);
+  const same = (a, b) => a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a));
+  if (res.total_amount != null && d && d === String(Math.round(res.total_amount))) return "total";
+  if (res.merchant_name && same(t, normTxt(res.merchant_name))) return "merchant";
+  if (/\d{1,2}\s*[\/.\-]\s*\d{1,2}\s*[\/.\-]\s*\d{2,4}/.test(line.text)) return "date";
+  for (const it of (res.items || [])){
+    if (it.item_name && same(t, normTxt(it.item_name))) return "item";
+    if (d.length >= 4 && (d === String(it.item_total ?? "") || d === String(it.unit_price ?? ""))) return "item";
+  }
+  return "other";
+}
+function drawLayout(res, hot = -1){
+  const pv = res.preview, wrap = $("layoutWrap");
+  if (!pv || !(res.raw_text || []).length){ wrap.style.display = "none"; return; }
+  const img = new Image();
+  img.onload = () => {
+    const c = $("layout"), ctx = c.getContext("2d"), k = img.naturalWidth / pv.frame_width;
+    c.width = img.naturalWidth; c.height = img.naturalHeight; ctx.drawImage(img, 0, 0);
+    const lw = Math.max(2, c.width / 350), counts = {};
+    res.raw_text.forEach((l, i) => {
+      const role = roleOf(l, res); counts[role] = (counts[role] || 0) + 1;
+      const pts = l.box.map(([x, y]) => [x * k, y * k]);
+      ctx.beginPath(); pts.forEach(([x, y], j) => j ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+      ctx.fillStyle = ROLE_COLOR[role] + (i === hot ? "55" : "22"); ctx.fill();
+      ctx.strokeStyle = ROLE_COLOR[role]; ctx.lineWidth = i === hot ? lw * 2 : lw; ctx.stroke();
+    });
+    $("legend").replaceChildren(...Object.keys(ROLE_COLOR).filter(r => counts[r]).map(r =>
+      el("span", {}, el("i", { style: "background:" + ROLE_COLOR[r] }), `${r} (${counts[r]})`)));
+    $("layoutNote").textContent = `${res.raw_text.length} boxes from ${res.meta?.ocr?.models?.det || "the detector"} + ${res.meta?.ocr?.models?.rec || "the recogniser"}. Hover a line in "Raw OCR lines" to find its box.`;
+    wrap.style.display = "block"; $("preview").style.display = "none";
+  };
+  img.src = pv.image;
+}
+
 function addItemRow(it = {}, flagged = false){
   const empty = $("items").querySelector("td[colspan]"); if (empty) empty.parentElement.remove();
   const mk = (v, cls, kind) => { const i = el("input", { type: "text", "data-kind": kind }); i.value = v; i.addEventListener("input", updateSum); return el("td", { class: cls }, i); };

@@ -1,0 +1,29 @@
+# Local development helpers:
+#   docker compose up -d db            PostgreSQL on localhost:5432 (matches .env.example)
+#   docker compose --profile ocr up -d ocr   the receipt reader on http://localhost:8000 (first build takes a while: it downloads PyTorch and Paddle)
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: spendwise
+      POSTGRES_PASSWORD: spendwise
+      POSTGRES_DB: spendwise
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spendwise"]
+      interval: 5s
+      retries: 10
+
+  ocr:
+    profiles: ["ocr"]
+    build: ./receipt_ocr
+    ports:
+      - "8000:7860"
+    environment:
+      OCR_API_KEY: ${OCR_API_KEY:-}
+
+volumes:
+  pgdata:

@@ -1,4 +1,4 @@
-import { getDb } from "./db";
+import { db, transaction, type Db } from "./db";
 import { newId } from "./security";
 import { ApiError } from "./http";
 import { fail } from "./validation";
@@ -10,32 +10,33 @@ type Row = { id: string; name: string; type: CategoryType; icon: CategoryIconKey
 const COLS = "id, name, type, icon";
 
 /** The categories every new user starts with. */
-export function createDefaultCategories(userId: string) {
-  const stmt = getDb().prepare("INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) VALUES (?,?,?,?,?,?,?)");
+export async function createDefaultCategories(userId: string, q: Db = db) {
   const now = Date.now();
-  DEFAULT_CATEGORIES.forEach((c, i) => stmt.run(c.id, userId, c.name, c.type, c.icon, now + i, now + i));
+  for (const [i, c] of DEFAULT_CATEGORIES.entries()) {
+    await q.run("INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) VALUES (?,?,?,?,?,?,?)", [c.id, userId, c.name, c.type, c.icon, now + i, now + i]);
+  }
 }
 
 /** Every query filters by user_id: one user can never see or change another's categories. */
-export function listCategories(userId: string): Category[] {
-  return getDb().prepare(`SELECT ${COLS} FROM categories WHERE user_id = ? ORDER BY created_at, id`).all(userId) as Row[];
+export function listCategories(userId: string, q: Db = db): Promise<Category[]> {
+  return q.all<Row>(`SELECT ${COLS} FROM categories WHERE user_id = ? ORDER BY created_at, id`, [userId]);
 }
 
-export function getCategory(userId: string, id: string): Category | null {
-  return (getDb().prepare(`SELECT ${COLS} FROM categories WHERE id = ? AND user_id = ?`).get(id, userId) as Row | undefined) ?? null;
+export async function getCategory(userId: string, id: string, q: Db = db): Promise<Category | null> {
+  return (await q.get<Row>(`SELECT ${COLS} FROM categories WHERE id = ? AND user_id = ?`, [id, userId])) ?? null;
 }
 
 /** Throws a field error unless the category is one of the user's and fits the transaction type. */
-export function assertCategoryFits(userId: string, type: "income" | "expense", categoryId: string) {
-  const c = getCategory(userId, categoryId);
+export async function assertCategoryFits(userId: string, type: "income" | "expense", categoryId: string, q: Db = db) {
+  const c = await getCategory(userId, categoryId, q);
   if (!c) fail({ category: "Choose one of your categories." });
   if (c.type !== type) fail({ category: type === "income" ? "Choose an income category." : "Choose an expense category." });
 }
 
 /** The category to use when a guess isn't one of the user's: "Other" if it still exists, else their first expense category. */
-export function fallbackExpenseCategory(userId: string): string | null {
-  if (getCategory(userId, "other")?.type === "expense") return "other";
-  const r = getDb().prepare("SELECT id FROM categories WHERE user_id = ? AND type = 'expense' ORDER BY created_at, id LIMIT 1").get(userId) as { id: string } | undefined;
+export async function fallbackExpenseCategory(userId: string): Promise<string | null> {
+  if ((await getCategory(userId, "other"))?.type === "expense") return "other";
+  const r = await db.get<{ id: string }>("SELECT id FROM categories WHERE user_id = ? AND type = 'expense' ORDER BY created_at, id LIMIT 1", [userId]);
   return r?.id ?? null;
 }
 
@@ -73,30 +74,29 @@ export function parseCategoryEdit(body: Record<string, unknown>): CategoryInput 
   return { name, icon };
 }
 
-function assertNameFree(userId: string, name: string, exceptId?: string) {
-  const taken = getDb().prepare("SELECT id FROM categories WHERE user_id = ? AND name = ? COLLATE NOCASE").get(userId, name) as { id: string } | undefined;
+async function assertNameFree(userId: string, name: string, exceptId?: string) {
+  const taken = await db.get<{ id: string }>("SELECT id FROM categories WHERE user_id = ? AND lower(name) = lower(?)", [userId, name]);
   if (taken && taken.id !== exceptId) fail({ name: `You already have a category called ${name}.` });
 }
 
 /* ---------- create / edit ---------- */
 
-export function createCategory(userId: string, input: CategoryInput & { type: CategoryType }): Category {
-  const db = getDb();
-  const count = (db.prepare("SELECT COUNT(*) AS n FROM categories WHERE user_id = ?").get(userId) as { n: number }).n;
+export async function createCategory(userId: string, input: CategoryInput & { type: CategoryType }): Promise<Category> {
+  const count = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM categories WHERE user_id = ?", [userId]))!.n;
   if (count >= MAX_CATEGORIES) fail({ name: `You can have up to ${MAX_CATEGORIES} categories. Merge some together first.` });
-  assertNameFree(userId, input.name);
+  await assertNameFree(userId, input.name);
   const id = newId();
   const now = Date.now();
-  db.prepare("INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) VALUES (?,?,?,?,?,?,?)").run(id, userId, input.name, input.type, input.icon, now, now);
-  return getCategory(userId, id)!;
+  await db.run("INSERT INTO categories (id, user_id, name, type, icon, created_at, updated_at) VALUES (?,?,?,?,?,?,?)", [id, userId, input.name, input.type, input.icon, now, now]);
+  return (await getCategory(userId, id))!;
 }
 
 /** Name and icon can change. The type can't: it would silently turn expenses into income. */
-export function updateCategory(userId: string, id: string, input: CategoryInput): Category {
-  if (!getCategory(userId, id)) throw new ApiError(404, "Category not found.");
-  assertNameFree(userId, input.name, id);
-  getDb().prepare("UPDATE categories SET name = ?, icon = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(input.name, input.icon, Date.now(), id, userId);
-  return getCategory(userId, id)!;
+export async function updateCategory(userId: string, id: string, input: CategoryInput): Promise<Category> {
+  if (!(await getCategory(userId, id))) throw new ApiError(404, "Category not found.");
+  await assertNameFree(userId, input.name, id);
+  await db.run("UPDATE categories SET name = ?, icon = ?, updated_at = ? WHERE id = ? AND user_id = ?", [input.name, input.icon, Date.now(), id, userId]);
+  return (await getCategory(userId, id))!;
 }
 
 /* ---------- merge ---------- */
@@ -115,10 +115,10 @@ export type MergePreview = {
   budgetOutcome: "none" | "moves" | "removed";
 };
 
-function resolveMerge(userId: string, fromId: unknown, intoId: unknown): { from: Category; into: Category } {
+async function resolveMerge(userId: string, fromId: unknown, intoId: unknown, q: Db): Promise<{ from: Category; into: Category }> {
   const errors: Record<string, string> = {};
-  const from = typeof fromId === "string" ? getCategory(userId, fromId) : null;
-  const into = typeof intoId === "string" ? getCategory(userId, intoId) : null;
+  const from = typeof fromId === "string" ? await getCategory(userId, fromId, q) : null;
+  const into = typeof intoId === "string" ? await getCategory(userId, intoId, q) : null;
   if (!from) errors.from = "Choose the category to merge from.";
   if (!into) errors.into = "Choose the category to merge into.";
   else if (from && from.id === into.id) errors.into = "Choose a different category to merge into.";
@@ -127,25 +127,23 @@ function resolveMerge(userId: string, fromId: unknown, intoId: unknown): { from:
   return { from: from!, into: into! };
 }
 
-function budgetLimit(userId: string, category: string): number | null {
-  const r = getDb().prepare("SELECT limit_amount AS l FROM budgets WHERE user_id = ? AND category = ?").get(userId, category) as { l: number } | undefined;
+async function budgetLimit(userId: string, category: string, q: Db): Promise<number | null> {
+  const r = await q.get<{ l: number }>("SELECT limit_amount AS l FROM budgets WHERE user_id = ? AND category = ?", [userId, category]);
   return r?.l ?? null;
 }
 
 /** What a merge would do, without doing it. `today` is YYYY-MM-DD from the caller's clock. */
-export function previewMerge(userId: string, fromId: unknown, intoId: unknown, today: string): MergePreview {
-  const { from, into } = resolveMerge(userId, fromId, intoId);
-  const db = getDb();
-  const conf = db
-    .prepare(
-      `SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS total,
-              COALESCE(SUM(CASE WHEN substr(date,1,7) = ? THEN 1 ELSE 0 END),0) AS cur
-         FROM transactions WHERE user_id = ? AND category = ? AND status = 'confirmed'`,
-    )
-    .get(today.slice(0, 7), userId, from.id) as { n: number; total: number; cur: number };
-  const drafts = (db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND category = ? AND status <> 'confirmed'").get(userId, from.id) as { n: number }).n;
-  const fromBudget = from.type === "expense" ? budgetLimit(userId, from.id) : null;
-  const intoBudget = into.type === "expense" ? budgetLimit(userId, into.id) : null;
+export async function previewMerge(userId: string, fromId: unknown, intoId: unknown, today: string, q: Db = db): Promise<MergePreview> {
+  const { from, into } = await resolveMerge(userId, fromId, intoId, q);
+  const conf = (await q.get<{ n: number; total: number; cur: number }>(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS total,
+            COALESCE(SUM(CASE WHEN to_char(date, 'YYYY-MM') = ? THEN 1 ELSE 0 END),0) AS cur
+       FROM transactions WHERE user_id = ? AND category = ? AND status = 'confirmed'`,
+    [today.slice(0, 7), userId, from.id],
+  ))!;
+  const drafts = (await q.get<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE user_id = ? AND category = ? AND status <> 'confirmed'", [userId, from.id]))!.n;
+  const fromBudget = from.type === "expense" ? await budgetLimit(userId, from.id, q) : null;
+  const intoBudget = into.type === "expense" ? await budgetLimit(userId, into.id, q) : null;
   const budgetOutcome = fromBudget === null ? "none" : intoBudget === null ? "moves" : "removed";
   return { from, into, confirmedCount: conf.n, confirmedAmount: conf.total, confirmedThisMonth: conf.cur, draftCount: drafts, fromBudget, intoBudget, budgetOutcome };
 }
@@ -155,14 +153,13 @@ export function previewMerge(userId: string, fromId: unknown, intoId: unknown, t
  * Budgets: if only `from` had a limit it moves to `into`; if both had one, `into` keeps its own and the old one is dropped.
  * It all happens in one database transaction, so a merge either fully happens or not at all.
  */
-export function mergeCategories(userId: string, fromId: unknown, intoId: unknown, today: string): MergePreview {
-  const preview = previewMerge(userId, fromId, intoId, today);
-  const db = getDb();
-  db.transaction(() => {
-    db.prepare("UPDATE transactions SET category = ?, updated_at = ? WHERE user_id = ? AND category = ?").run(preview.into.id, Date.now(), userId, preview.from.id);
-    if (preview.budgetOutcome === "moves") db.prepare("UPDATE budgets SET category = ?, updated_at = ? WHERE user_id = ? AND category = ?").run(preview.into.id, Date.now(), userId, preview.from.id);
-    else if (preview.budgetOutcome === "removed") db.prepare("DELETE FROM budgets WHERE user_id = ? AND category = ?").run(userId, preview.from.id);
-    db.prepare("DELETE FROM categories WHERE id = ? AND user_id = ?").run(preview.from.id, userId);
-  })();
-  return preview;
+export function mergeCategories(userId: string, fromId: unknown, intoId: unknown, today: string): Promise<MergePreview> {
+  return transaction(async (t) => {
+    const preview = await previewMerge(userId, fromId, intoId, today, t);
+    await t.run("UPDATE transactions SET category = ?, updated_at = ? WHERE user_id = ? AND category = ?", [preview.into.id, Date.now(), userId, preview.from.id]);
+    if (preview.budgetOutcome === "moves") await t.run("UPDATE budgets SET category = ?, updated_at = ? WHERE user_id = ? AND category = ?", [preview.into.id, Date.now(), userId, preview.from.id]);
+    else if (preview.budgetOutcome === "removed") await t.run("DELETE FROM budgets WHERE user_id = ? AND category = ?", [userId, preview.from.id]);
+    await t.run("DELETE FROM categories WHERE id = ? AND user_id = ?", [preview.from.id, userId]);
+    return preview;
+  });
 }

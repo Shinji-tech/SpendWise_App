@@ -14,6 +14,8 @@ The VietOCR config and weights are downloaded from ``vocr.vn`` on first use.
 """
 from __future__ import annotations
 
+import os
+
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import cv2
@@ -97,19 +99,27 @@ def _default_detector(cfg: VietOCRConfig) -> Detector:
         kwargs.update(limit_side_len=cfg.det_limit_side_len, limit_type=cfg.det_limit_type or "max")
     if cfg.det_box_thresh is not None:
         kwargs["box_thresh"] = cfg.det_box_thresh
-    try:
-        model = TextDetection(**kwargs)
-    except Exception as exc:
-        detail = str(exc).splitlines()[-1] if str(exc) else str(exc)
-        if "paging file is too small" in str(exc).casefold():
-            raise OCRUnavailableError(
-                f"PaddleOCR text-detection model '{cfg.det_model_name}' could not be loaded because Windows ran out "
-                "of committed memory while loading Paddle. Increase the Windows paging file or close "
-                f"memory-intensive applications, then restart the OCR service. {type(exc).__name__}: {detail}"
-            ) from exc
+    # PaddleX can fetch weights from several hosts (PADDLE_PDX_MODEL_SOURCE).  Try the configured one first, then the
+    # others, so one blocked host does not stop the service.
+    first = os.environ.get("PADDLE_PDX_MODEL_SOURCE")
+    sources = [first] + [x for x in ("huggingface", "bos") if x != first]
+    errors: List[str] = []
+    model = None
+    for source in sources:
+        if source:
+            os.environ["PADDLE_PDX_MODEL_SOURCE"] = source
+        try:
+            model = TextDetection(**kwargs)
+            break
+        except Exception as exc:
+            errors.append(f"[{source or 'default source'}] {type(exc).__name__}: "
+                          f"{str(exc).splitlines()[-1] if str(exc) else exc}")
+    if model is None:
+        if first is None:
+            os.environ.pop("PADDLE_PDX_MODEL_SOURCE", None)
         raise OCRUnavailableError(
             f"PaddleOCR text-detection model '{cfg.det_model_name}' could not be loaded (download blocked?). "
-            f"{type(exc).__name__}: {detail}") from exc
+            + " | ".join(errors))
 
     def detect(image_bgr: np.ndarray):
         out = model.predict(image_bgr)

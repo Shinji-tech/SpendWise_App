@@ -1,5 +1,6 @@
 "use client";
 
+import { isImageFile, isPdfFile, MAX_RECEIPT_BYTES, MAX_RECEIPT_MB, shrinkReceiptImage, tooBigMessage } from "@/lib/receiptFile";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShell } from "@/components/AppShell";
@@ -9,7 +10,6 @@ import { formatBytes } from "@/lib/format";
 import { readerStatus, scanReceipt, type ReaderStatus, type ScanHandle } from "@/lib/ocr";
 import { useTransactions } from "@/lib/store";
 
-const MAX_BYTES = 10 * 1024 * 1024;
 const ACCEPT = "image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf";
 
 const READER: Record<ReaderStatus | "checking", { label: string; dot: string }> = {
@@ -95,13 +95,13 @@ export default function ScanReceiptPage() {
   );
 
   const choose = useCallback(
-    (f: File | undefined | null) => {
-      if (!f) return;
+    async (original: File | undefined | null) => {
+      if (!original) return;
       setNotice(null);
-      const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
-      const isImage = /^image\/(jpeg|png|webp)$/.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
-      if (!isPdf && !isImage) return setNotice("Use a JPG, PNG or PDF file.");
-      if (f.size > MAX_BYTES) return setNotice("That file is larger than 10 MB.");
+      const isPdf = isPdfFile(original);
+      if (!isPdf && !isImageFile(original)) return setNotice("Use a JPG, PNG or PDF file.");
+      const f = isPdf ? original : await shrinkReceiptImage(original); // big photos are shrunk to fit the upload limit
+      if (f.size > MAX_RECEIPT_BYTES) return setNotice(tooBigMessage(f));
       if (isPdf) return setPhase({ kind: "pdf", file: f });
       void start(f);
     },
@@ -175,7 +175,7 @@ export default function ScanReceiptPage() {
             <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className={`${primaryBtn} mt-4`}>
               Choose receipt
             </button>
-            <p className="mt-3 text-xs text-ink-500">JPG, PNG or PDF · one receipt · up to 10 MB</p>
+            <p className="mt-3 text-xs text-ink-500">JPG, PNG or PDF · one receipt · up to {MAX_RECEIPT_MB} MB</p>
           </div>
           {notice && (
             <p role="alert" className="mt-2 text-xs text-red-600">
