@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import Alert from "@/components/Alert";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import Modal from "@/components/Modal";
 import MoneyInput from "@/components/MoneyInput";
-import { ChevronDownIcon, CloseIcon } from "@/components/app-icons";
+import { ChevronDownIcon } from "@/components/app-icons";
 import { ApiClientError } from "@/lib/api";
 import { useBudgets } from "@/lib/budgets-store";
 import { useCategories } from "@/lib/categories-store";
@@ -40,47 +41,6 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const firstRef = useRef<HTMLElement | null>(null);
-  const panelRef = useRef<HTMLFormElement>(null);
-
-  // Keep the latest callbacks/flags in refs so the effect below runs once (on open) and never steals focus again.
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const confirmRef = useRef(false);
-  confirmRef.current = confirmDelete;
-  // Whatever had focus when the dialog opened (the button that opened it), captured during the first render.
-  const openerRef = useRef<HTMLElement | null | undefined>(undefined);
-  if (openerRef.current === undefined) openerRef.current = typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null);
-
-  // Focus the first field on open and give focus back on close; Escape closes; Tab stays inside the dialog.
-  useEffect(() => {
-    const prev = openerRef.current;
-    (editing ? panelRef.current?.querySelector<HTMLElement>("input") : firstRef.current)?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (confirmRef.current) return; // the delete confirmation handles its own keys
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCloseRef.current();
-      } else if (e.key === "Tab" && panelRef.current) {
-        const els = [...panelRef.current.querySelectorAll<HTMLElement>("button, input, select, [href]")].filter((el) => !el.hasAttribute("disabled"));
-        if (!els.length) return;
-        const first = els[0];
-        const last = els[els.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      prev?.focus?.();
-    };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const spent = category ? spentByCategory[category] ?? 0 : null;
 
@@ -126,29 +86,15 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
 
   const title = editing ? "Edit budget" : "Create budget";
   return (
-    <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center">
-      <div className="absolute inset-0 bg-ink-900/40" onClick={() => !saving && onClose()} aria-hidden="true" />
-      <form
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={`${uid}-title`}
-        noValidate
-        onSubmit={onSubmit}
-        className="relative w-full max-w-md rounded-t-2xl bg-white p-6 shadow-xl sm:rounded-2xl"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id={`${uid}-title`} className="text-lg font-semibold text-ink-900">
-              {title}
-            </h2>
-            <p className="mt-0.5 text-sm text-ink-500">A monthly limit for one category. It starts fresh each month.</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-ink-500 hover:bg-ink-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-400">
-            <CloseIcon className="h-5 w-5" />
-          </button>
-        </div>
-
+    <Modal
+      title={title}
+      description="A monthly limit for one category. It starts fresh each month."
+      onClose={onClose}
+      onSubmit={onSubmit}
+      busy={saving}
+      suspended={confirmDelete}
+      className="relative w-full max-w-md rounded-t-2xl bg-white p-6 shadow-xl sm:rounded-2xl"
+    >
         <div className="mt-5 space-y-4">
           {formError && <Alert tone="error">{formError}</Alert>}
           <div>
@@ -158,9 +104,6 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
             <div className="relative">
               <select
                 id={`${uid}-cat`}
-                ref={(el) => {
-                  if (!editing) firstRef.current = el;
-                }}
                 value={category}
                 disabled={!!editing}
                 aria-invalid={!!errors.category || undefined}
@@ -235,8 +178,6 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
             </button>
           )}
         </div>
-      </form>
-
       {confirmDelete && editing && (
         <ConfirmDialog
           title="Delete this budget?"
@@ -247,6 +188,6 @@ export default function BudgetDialog({ editing, spentByCategory, monthLabel, onC
           onCancel={() => setConfirmDelete(false)}
         />
       )}
-    </div>
+    </Modal>
   );
 }

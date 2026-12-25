@@ -1,5 +1,5 @@
 import type { Account, AccountId, Budget, CategoryId, Transaction, Transfer } from "./data";
-import { percent, toISODate } from "./format";
+import { FULL_MONTHS, percent, SHORT_MONTHS, toISODate } from "./format";
 
 export type CategorySpend = { category: CategoryId; amount: number; share: number };
 export type BudgetState = "on_track" | "near_limit" | "at_limit" | "over";
@@ -46,12 +46,6 @@ export type Summary = {
   prevMonthLabel: string;
   recent: Transaction[];
 };
-
-const FULL_MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const sum = (list: Transaction[]) => list.reduce((acc, t) => acc + t.amount, 0);
 

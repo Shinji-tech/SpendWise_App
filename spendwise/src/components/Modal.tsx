@@ -14,6 +14,8 @@ type Props = {
   suspended?: boolean;
   /** Selector for the field that gets focus on open. Defaults to the first input/select. */
   initialFocus?: string;
+  /** Override the panel classes when preserving a dialog's existing layout. */
+  className?: string;
   children: ReactNode;
 };
 
@@ -21,7 +23,7 @@ type Props = {
  * A centred form dialog (bottom sheet on phones): focus moves in on open and back to the opener on close,
  * Escape closes, Tab stays inside.
  */
-export default function Modal({ title, description, onClose, onSubmit, busy, suspended, initialFocus, children }: Props) {
+export default function Modal({ title, description, onClose, onSubmit, busy, suspended, initialFocus, className, children }: Props) {
   const uid = useId();
   const formRef = useRef<HTMLFormElement>(null);
   const onCloseRef = useRef(onClose);
@@ -72,7 +74,7 @@ export default function Modal({ title, description, onClose, onSubmit, busy, sus
         aria-labelledby={`${uid}-title`}
         noValidate
         onSubmit={onSubmit}
-        className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-6 shadow-xl sm:rounded-2xl"
+        className={className ?? "relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white p-6 shadow-xl sm:rounded-2xl"}
       >
         <div className="flex items-start justify-between gap-3">
           <div>

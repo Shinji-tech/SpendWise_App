@@ -1,4 +1,8 @@
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const FULL_MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+export const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** 12000000 -> "12,000,000đ" (fixed locale so server and client always agree). */
 export function formatVnd(amount: number): string {
@@ -19,13 +23,13 @@ export function formatCompactVnd(amount: number): string {
 }
 
 export function monthShort(monthIndex: number): string {
-  return MONTHS[((monthIndex % 12) + 12) % 12];
+  return SHORT_MONTHS[((monthIndex % 12) + 12) % 12];
 }
 
 /** "2026-10-09" -> "09 Oct 2026" */
 export function formatDate(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
-  return `${String(d).padStart(2, "0")} ${MONTHS[m - 1]} ${y}`;
+  return `${String(d).padStart(2, "0")} ${SHORT_MONTHS[m - 1]} ${y}`;
 }
 
 /** Local date -> "YYYY-MM-DD" (not UTC, so late-night users get the right day). */

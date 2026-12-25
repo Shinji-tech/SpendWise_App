@@ -1,12 +1,10 @@
 import type { CategoryId, Transaction } from "./data";
+import { FULL_MONTHS, SHORT_MONTHS } from "./format";
 
 /**
  * Everything on the Analytics page is computed here from the user's confirmed transactions.
  * Drafts (receipts still being reviewed) never count.
  */
-
-const FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const keyOf = (y: number, monthIndex: number) => `${y}-${pad(monthIndex + 1)}`;
